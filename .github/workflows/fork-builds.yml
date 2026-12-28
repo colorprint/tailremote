@@ -217,17 +217,19 @@ jobs:
   publish-fork-release:
     name: Publish Fork Release
     needs: [meta, build-windows, build-macos]
-    if: needs.meta.outputs.publish == 'true'
+    if: ${{ always() && needs.meta.outputs.publish == 'true' && (needs.build-windows.result == 'success' || needs.build-macos.result == 'success') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - if: ${{ needs.build-windows.result == 'success' }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: windows-x64-unsigned
           path: release-artifacts
 
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - if: ${{ needs.build-macos.result == 'success' }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: macos-arm64-adhoc
           path: release-artifacts
@@ -241,10 +243,24 @@ jobs:
         run: |
           set -euo pipefail
           cd release-artifacts
-          sha256sum TailRemote-* > SHA256SUMS.txt
+          HAS_RELEASE=0
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            HAS_RELEASE=1
+            gh release download "$TAG" --repo "$REPO" --pattern SHA256SUMS.txt --output SHA256SUMS.prev.txt || true
+          fi
+          {
+            if [[ -f SHA256SUMS.prev.txt ]]; then
+              while read -r hash name; do
+                name="${name%$'\r'}"
+                [[ -n "$name" && ! -e "$name" ]] && printf '%s  %s\n' "$hash" "$name"
+              done < SHA256SUMS.prev.txt
+              rm -f SHA256SUMS.prev.txt
+            fi
+            sha256sum TailRemote-*
+          } | sort -k2,2 > SHA256SUMS.txt
           ls -la
           NOTES="Minimal fork of TailRemote v${VERSION} adding a Tailscale access code / PIN gate (enabled by default), per-device 'Remember this device' option, instant session revocation on rotation/change, and GUI + CLI controls (tailremote auth ...).\n\nWindows builds are unsigned; macOS builds are ad-hoc signed."
-          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+          if [[ "$HAS_RELEASE" == "1" ]]; then
             gh release upload "$TAG" --repo "$REPO" --clobber *
           else
             gh release create "$TAG" --repo "$REPO" --title "TailRemote Fork ${TAG}" --notes "$(printf '%b' "$NOTES")" *
