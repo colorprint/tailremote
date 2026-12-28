@@ -93,6 +93,7 @@ JsonDoc parseBody(const std::string& text);
 std::string peerIP(const Req& req);
 std::string directPeerIP(const Req& req);
 bool isDirectCookieValid(const Req& req, const std::string& token);
+bool isTailnetCookieValid(const Req& req, const std::string& token);
 void registerTailnetAuth(http::Server& server, HostState& state);
 void registerDirectAuth(http::Server& srv, HostState& state);
 void expireAuthFailures(HostState& state);

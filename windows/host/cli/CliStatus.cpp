@@ -157,6 +157,16 @@ int emitStatus(const JsonDoc& statusDoc, bool includePeers) {
     }
     std::fprintf(stdout, "Status:   %s\n", ready ? "Ready" : "Action required");
     std::fprintf(stdout, "URL:      %s\n", url.empty() ? "(unavailable)" : url.c_str());
+    const bool tsAuth = directObj.boolean("tailscaleAuth", true);
+    const std::string accessToken = directObj.str("token");
+    if (tsAuth) {
+        if (!accessToken.empty())
+            std::fprintf(stdout, "Access:   required (%s)\n", accessToken.c_str());
+        else
+            std::fputs("Access:   required\n", stdout);
+    } else {
+        std::fputs("Access:   disabled\n", stdout);
+    }
     if (directEnabled) {
         auto d = status["direct"];
         std::fprintf(stdout, "Direct:   enabled (port %d)\n", d.i32("port", int(DirectConfig::kDefaultPort)));

@@ -726,13 +726,23 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
         res.set_header("Cache-Control", "public, max-age=86400");
     });
     auto serveIndexHtml = [&, web, isDirect, buildStatusDoc](const Req& r, Res& res) {
-        bool allowInline = !isDirect;
+        bool allowInline = false;
         if (isDirect) {
             std::string tok;
             { std::lock_guard lock(mutex); tok = directCfg.token; }
             auto sc = res.headers.find("Set-Cookie");
             bool bootstrapped = (sc != res.headers.end() && sc->second.find("Max-Age=0") == std::string::npos);
             allowInline = bootstrapped || isDirectCookieValid(r, tok);
+        } else {
+            const bool hostLocal = local(r);
+            bool tsAuth = false;
+            std::string tok;
+            {
+                std::lock_guard lock(mutex);
+                tsAuth = directCfg.tailscaleAuth;
+                tok = directCfg.token;
+            }
+            allowInline = hostLocal || !tsAuth || tok.empty() || isTailnetCookieValid(r, tok);
         }
         if (allowInline && r.method == "GET") {
             std::string html = readSmallFile(fs::join(web, L"index.html"));

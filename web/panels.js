@@ -533,6 +533,7 @@ export function initConnectionAuth({ showConnection, getHost, load }) {
     attributes: true, attributeFilter: ['hidden'], subtree: true,
   });
   const authCells = [...authForm.querySelectorAll('.authCode input')];
+  const authRemember = $('authRemember');
   let authPending = false;
   let authComposing = false;
   let legacyToken = '';
@@ -583,13 +584,15 @@ export function initConnectionAuth({ showConnection, getHost, load }) {
       }
     };
   });
-  const showAuth = (invalid = false) => {
+  const showAuth = (invalid = false, errorMessage = '') => {
+    const remember = invalid && authRemember ? authRemember.checked : true;
     showConnection(t('conn.authPlaceholder'));
     authForm.reset();
+    if (authRemember) authRemember.checked = remember;
     legacyToken = '';
     authForm.hidden = false;
-    $('authError').textContent = '';
-    $('authError').hidden = true;
+    $('authError').textContent = errorMessage || '';
+    $('authError').hidden = !errorMessage;
     authForm.classList.toggle('invalid', Boolean(invalid));
     for (const cell of authCells) cell.setAttribute('aria-invalid', String(Boolean(invalid)));
     authReady();
@@ -603,16 +606,17 @@ export function initConnectionAuth({ showConnection, getHost, load }) {
     event.preventDefault();
     if (authPending || (!legacyToken && !authCells.every(cell => cell.value))) return;
     const token = legacyToken || authCells.map(cell => cell.value).join('');
+    const remember = authRemember ? authRemember.checked : true;
     authPending = true;
     authReady();
     try {
-      await api('/api/auth', 'POST', { token });
+      await api('/api/auth', 'POST', { token, remember });
       authForm.reset();
       legacyToken = '';
       showConnection(t('conn.connecting'));
       await load();
-    } catch {
-      showAuth(true);
+    } catch (error) {
+      showAuth(true, error?.status === 429 ? error.message : '');
     } finally {
       authPending = false;
       authReady();

@@ -138,6 +138,13 @@ std::string normalizeShortDirectCandidate(std::string_view candidate) {
     return out;
 }
 
+bool normalizeCustomAccessToken(std::string_view raw, std::string& out) {
+    std::string normalized = normalizeShortDirectCandidate(raw);
+    if (!isShortDirectToken(normalized)) return false;
+    out = std::move(normalized);
+    return true;
+}
+
 bool directTokenMatches(std::string_view candidate, std::string_view expected) {
     if (isShortDirectToken(expected)) {
         return constantTimeEqual(normalizeShortDirectCandidate(candidate), expected);
@@ -156,11 +163,13 @@ bool constantTimeEqual(std::string_view a, std::string_view b) {
 DirectConfig parseDirectConfig(JsonVal root, bool tailscaleInstalled) {
     DirectConfig cfg;
     auto sub = root["directNetwork"];
-    if (!sub.isObject() || !sub["enabled"].isBool()) {
+    if (!sub.isObject()) {
         cfg.enabled = !tailscaleInstalled;
+        cfg.tailscaleAuth = true;
         return cfg;
     }
-    cfg.enabled = sub.boolean("enabled", false);
+    cfg.enabled = sub["enabled"].isBool() ? sub.boolean("enabled", false) : !tailscaleInstalled;
+    cfg.tailscaleAuth = sub["tailscaleAuth"].isBool() ? sub.boolean("tailscaleAuth", true) : true;
     int port = sub.i32("port", int(DirectConfig::kDefaultPort));
     cfg.port = isValidDirectPort(port) ? static_cast<uint16_t>(port) : DirectConfig::kDefaultPort;
     cfg.token = sub.str("token");
@@ -176,6 +185,7 @@ bool saveDirectConfig(const DirectConfig& cfg, std::string* err) {
     return settings::update([&](MutJsonVal root) {
         auto sub = root.addObj("directNetwork");
         sub.set("enabled", cfg.enabled)
+           .set("tailscaleAuth", cfg.tailscaleAuth)
            .set("port", cfg.port)
            .set("token", cfg.token);
     }, err);
@@ -360,7 +370,9 @@ std::string directQRURL(const std::string& ip, uint16_t port, const std::string&
 
 void writeDirectStatus(MutJsonVal payload, const DirectConfig& cfg, const std::string& error, bool includeToken) {
     auto ifaces = listDirectInterfaces();
-    payload.set("enabled", cfg.enabled).set("port", cfg.port);
+    payload.set("enabled", cfg.enabled)
+           .set("tailscaleAuth", cfg.tailscaleAuth)
+           .set("port", cfg.port);
     auto addresses = payload.addArr("addresses");
     std::vector<std::string> shareUrls;
     for (const auto& iface : ifaces) {

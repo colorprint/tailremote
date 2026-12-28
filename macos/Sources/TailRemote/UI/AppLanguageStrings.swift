@@ -39,6 +39,10 @@ extension AppLanguage {
         "ai.tailscaleFailed": "Tailscale connection hit an unexpected issue.",
         "tailscale.tunRequired": "Tailscale requires TUN mode (userspace unsupported).",
         "ai.updateFailed": "Couldn’t complete the update.",
+        "tsAuth.label": "Access code",
+        "tsAuth.tooltip": "Require this access code when connecting over Tailscale",
+        "tsAuth.copyCode": "Click to copy access code",
+        "tsAuth.rotateHelp": "Generate a new access code and sign out all devices",
     ]
 
     private static let rawKeys = """

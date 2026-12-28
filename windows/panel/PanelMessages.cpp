@@ -13,6 +13,11 @@ LRESULT handlePanelTimer(HWND w, UINT_PTR timer) {
         KillTimer(w, 2);
         render();
     }
+    if (timer == 15) {
+        tsCodeCopied = false;
+        KillTimer(w, 15);
+        render();
+    }
     if (timer == 4) {
         directCopied = false;
         KillTimer(w, 4);

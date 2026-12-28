@@ -156,6 +156,41 @@ int main() {
 
     registerTailnetAuth(mainSrv, state);
     registerPeersRoute(mainSrv, state);
+    mainSrv.Get("/api/status", [&](const Req&, Res& res) {
+        auto doc = MutJsonDoc::object();
+        doc.root().set("ok", true);
+        reply(res, doc);
+    });
+    mainSrv.Get("/api/device", [&](const Req&, Res& res) {
+        auto doc = MutJsonDoc::object();
+        doc.root().set("service", "tailremote");
+        reply(res, doc);
+    });
+    mainSrv.Get("/api/control-state", [&](const Req&, Res& res) {
+        auto doc = MutJsonDoc::object();
+        doc.root().set("viewing", false);
+        reply(res, doc);
+    });
+    mainSrv.Post("/api/control-state", [&](const Req&, Res& res) {
+        auto doc = MutJsonDoc::object();
+        doc.root().set("viewing", false);
+        reply(res, doc);
+    });
+    mainSrv.Get("/", [&](const Req& r, Res& res) {
+        const bool hostLocal = state.local(r);
+        bool tsAuth = false;
+        std::string tok;
+        {
+            std::lock_guard lock(state.mutex);
+            tsAuth = state.directCfg.tailscaleAuth;
+            tok = state.directCfg.token;
+        }
+        const bool allowInline = hostLocal || !tsAuth || tok.empty() || isTailnetCookieValid(r, tok);
+        std::string html = allowInline
+            ? "<!doctype html><script>window.__trInitialStatus={\"ok\":true};</script><script></script>"
+            : "<!doctype html><script></script>";
+        res.set_content(std::move(html), "text/html; charset=utf-8");
+    });
     mainSrv.Post("/api/settings", [&](const Req& r, Res& res) {
         if (!state.local(r)) return replyError(res, "Local settings required", 403);
         auto doc = MutJsonDoc::object();
@@ -307,6 +342,124 @@ int main() {
             std::fprintf(stderr, "FAIL: remote /api/settings status=%d\n", rRemoteSettings.status);
             rc = 1;
             break;
+        }
+
+        // 7. Tailscale access code gate (tr_tailnet cookie, remember flag, exemptions, rotation, rate limit)
+        {
+            std::lock_guard lock(state.mutex);
+            state.directCfg.tailscaleAuth = true;
+            state.directCfg.token = "482910";
+            state.authFailures.clear();
+        }
+        auto tsHeaders = std::vector<std::pair<std::string, std::string>>{
+            {"X-Forwarded-For", "100.64.0.99"},
+        };
+        auto tsPostHeaders = std::vector<std::pair<std::string, std::string>>{
+            {"X-Forwarded-For", "100.64.0.99"},
+            {"Origin", "https://win.ts.net:7443"},
+            {"Content-Type", "application/json"},
+        };
+
+        auto rUnauthStatus = rawRequest(mainPort, "GET", "/api/status", "win.ts.net:7443", tsHeaders);
+        auto rUnauthPeers = rawRequest(mainPort, "GET", "/api/peers", "win.ts.net:7443", tsHeaders);
+        if (rUnauthStatus.status != 401 || rUnauthPeers.status != 401) {
+            std::fprintf(stderr, "FAIL: tailnet auth unauth status=%d peers=%d\n",
+                         rUnauthStatus.status, rUnauthPeers.status);
+            rc = 1; break;
+        }
+
+        auto rExemptDevice = rawRequest(mainPort, "GET", "/api/device", "win.ts.net:7443", tsHeaders);
+        auto rExemptCtrlGet = rawRequest(mainPort, "GET", "/api/control-state", "win.ts.net:7443", tsHeaders);
+        auto rExemptCtrlPost = rawRequest(mainPort, "POST", "/api/control-state", "win.ts.net:7443", tsPostHeaders, "{}");
+        if (rExemptDevice.status != 200 || rExemptCtrlGet.status != 200 || rExemptCtrlPost.status != 200) {
+            std::fprintf(stderr, "FAIL: tailnet exempt routes %d %d %d\n",
+                         rExemptDevice.status, rExemptCtrlGet.status, rExemptCtrlPost.status);
+            rc = 1; break;
+        }
+
+        auto rUnauthIndex = rawRequest(mainPort, "GET", "/", "win.ts.net:7443", tsHeaders);
+        if (rUnauthIndex.status != 200 || rUnauthIndex.body.find("__trInitialStatus") != std::string::npos) {
+            std::fprintf(stderr, "FAIL: unauth index leaked status: %d %s\n",
+                         rUnauthIndex.status, rUnauthIndex.body.c_str());
+            rc = 1; break;
+        }
+
+        auto rAuthRemember = rawRequest(mainPort, "POST", "/api/auth", "win.ts.net:7443", tsPostHeaders,
+                                        R"({"token":"482-910","remember":true})");
+        if (rAuthRemember.status != 200 ||
+            rAuthRemember.headers.find("tr_tailnet=482910") == std::string::npos ||
+            rAuthRemember.headers.find("Secure") == std::string::npos ||
+            rAuthRemember.headers.find("Max-Age=31536000") == std::string::npos) {
+            std::fprintf(stderr, "FAIL: tailnet auth remember=true status=%d hdr=%s\n",
+                         rAuthRemember.status, rAuthRemember.headers.c_str());
+            rc = 1; break;
+        }
+
+        auto rAuthSession = rawRequest(mainPort, "POST", "/api/auth", "win.ts.net:7443", tsPostHeaders,
+                                       R"({"token":"482910","remember":false})");
+        if (rAuthSession.status != 200 ||
+            rAuthSession.headers.find("tr_tailnet=482910") == std::string::npos ||
+            rAuthSession.headers.find("Secure") == std::string::npos ||
+            rAuthSession.headers.find("Max-Age=") != std::string::npos) {
+            std::fprintf(stderr, "FAIL: tailnet auth remember=false status=%d hdr=%s\n",
+                         rAuthSession.status, rAuthSession.headers.c_str());
+            rc = 1; break;
+        }
+
+        auto tsCookieHeaders = tsHeaders;
+        tsCookieHeaders.push_back({"Cookie", "tr_tailnet=482910"});
+        auto rAuthedPeers = rawRequest(mainPort, "GET", "/api/peers", "win.ts.net:7443", tsCookieHeaders);
+        auto rAuthedIndex = rawRequest(mainPort, "GET", "/", "win.ts.net:7443", tsCookieHeaders);
+        if (rAuthedPeers.status != 200 || rAuthedIndex.status != 200 ||
+            rAuthedIndex.body.find("__trInitialStatus") == std::string::npos) {
+            std::fprintf(stderr, "FAIL: authed tailnet requests peers=%d index=%d\n",
+                         rAuthedPeers.status, rAuthedIndex.status);
+            rc = 1; break;
+        }
+
+        {
+            std::lock_guard lock(state.mutex);
+            state.directCfg.token = "912345";
+        }
+        auto rStaleCookie = rawRequest(mainPort, "GET", "/api/status", "win.ts.net:7443", tsCookieHeaders);
+        if (rStaleCookie.status != 401 ||
+            rStaleCookie.headers.find("Max-Age=0") == std::string::npos ||
+            rStaleCookie.headers.find("Secure") == std::string::npos) {
+            std::fprintf(stderr, "FAIL: rotated cookie status=%d hdr=%s\n",
+                         rStaleCookie.status, rStaleCookie.headers.c_str());
+            rc = 1; break;
+        }
+
+        {
+            std::lock_guard lock(state.mutex);
+            state.authFailures.clear();
+        }
+        bool got429 = false;
+        std::string hdr429;
+        for (int i = 0; i < 6; ++i) {
+            auto rBad = rawRequest(mainPort, "POST", "/api/auth", "win.ts.net:7443", tsPostHeaders,
+                                   R"({"token":"000000"})");
+            if (i < 5 && rBad.status != 401) {
+                std::fprintf(stderr, "FAIL: expected 401 on attempt %d, got %d\n", i, rBad.status);
+                rc = 1; break;
+            }
+            if (i == 5) {
+                got429 = (rBad.status == 429);
+                hdr429 = rBad.headers;
+            }
+        }
+        if (rc != 0) break;
+        if (!got429 || hdr429.find("Retry-After:") == std::string::npos) {
+            std::fprintf(stderr, "FAIL: expected 429 with Retry-After, got hdr=%s\n", hdr429.c_str());
+            rc = 1; break;
+        }
+
+        // Local management key bypasses Tailscale access code gate.
+        auto rLocalBypass = rawRequest(mainPort, "GET", "/api/status", state.localHost,
+                                       {{"X-TailRemote-Local", state.localKey}});
+        if (rLocalBypass.status != 200) {
+            std::fprintf(stderr, "FAIL: local bypass status=%d\n", rLocalBypass.status);
+            rc = 1; break;
         }
     } while (false);
 

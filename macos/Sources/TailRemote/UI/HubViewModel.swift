@@ -25,6 +25,8 @@ struct HubState: Equatable {
     let discovering: Bool
     let discoveryError: String?
     let copied: Bool
+    let tailscaleAuth: Bool
+    let codeCopied: Bool
     let directEnabled: Bool
     let directPort: UInt16
     let directToken: String
@@ -154,6 +156,12 @@ final class HubViewModel {
     var copied = false {
         didSet { if copied != oldValue { notifyChange() } }
     }
+    var tailscaleAuth = true {
+        didSet { if tailscaleAuth != oldValue { notifyChange() } }
+    }
+    var codeCopied = false {
+        didSet { if codeCopied != oldValue { notifyChange() } }
+    }
     var directEnabled = false {
         didSet { if directEnabled != oldValue { notifyChange() } }
     }
@@ -191,6 +199,7 @@ final class HubViewModel {
     private var directInFlight = false
     private var desiredDirectEnabled: Bool?
     private var copyResetWork: DispatchWorkItem?
+    private var codeCopyResetWork: DispatchWorkItem?
     private var directCopyResetWork: DispatchWorkItem?
     private var peerCopyResetWork: DispatchWorkItem?
     private var aiCopyResetWork: DispatchWorkItem?
@@ -233,6 +242,7 @@ final class HubViewModel {
 
     deinit {
         copyResetWork?.cancel()
+        codeCopyResetWork?.cancel()
         directCopyResetWork?.cancel()
         peerCopyResetWork?.cancel()
         aiCopyResetWork?.cancel()
@@ -263,6 +273,8 @@ final class HubViewModel {
             discovering: discovering,
             discoveryError: discoveryError,
             copied: copied,
+            tailscaleAuth: tailscaleAuth,
+            codeCopied: codeCopied,
             directEnabled: directEnabled,
             directPort: directPort,
             directToken: directToken,
@@ -321,6 +333,7 @@ final class HubViewModel {
             if !directInFlight {
                 directEnabled = host.directConfig.enabled
             }
+            tailscaleAuth = host.directConfig.tailscaleAuth
             directPort = host.directConfig.port
             directToken = host.directConfig.token
             directError = host.directError
@@ -453,6 +466,33 @@ final class HubViewModel {
         }
         copyResetWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.6, execute: work)
+    }
+
+    func setTailscaleAuth(_ enabled: Bool) {
+        tailscaleAuth = enabled
+        host.updateDirect(tailscaleAuth: enabled) { [weak self] result in
+            if case .failure(let error) = result {
+                NSLog("TailRemote access code: %@", error.localizedDescription)
+            }
+            self?.refreshLocal()
+        }
+    }
+
+    func copyAccessCode() {
+        guard !directToken.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(directToken, forType: .string)
+        codeCopied = true
+        codeCopyResetWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.codeCopied = false
+        }
+        codeCopyResetWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6, execute: work)
+    }
+
+    func rotateAccessCode() {
+        rotateDirectToken()
     }
 
     func setDirectEnabled(_ enabled: Bool) {

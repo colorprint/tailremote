@@ -313,7 +313,7 @@ final class PortEditorViewController: NSViewController {
 // MARK: - Tailscale Share Card
 
 @MainActor
-final class TailscaleShareCard {
+final class TailscaleShareCard: NSObject {
     let view = NSView()
     var onCopyLink: (() -> Void)? {
         get { copyButton.onClick }
@@ -323,15 +323,24 @@ final class TailscaleShareCard {
         get { aiCopyButton.onClick }
         set { aiCopyButton.onClick = newValue }
     }
+    var onToggleTailscaleAuth: ((Bool) -> Void)?
+    var onCopyAccessCode: (() -> Void)?
+    var onRotateAccessCode: (() -> Void)?
 
     private let deviceNameLabel = HubTheme.makeLabel("", size: 15, weight: .semibold)
     private let subtitleLabel = InlineLinkLabel(size: 12.5)
     private let tailscaleActionButton = ModernButton(variant: .secondary, compact: true)
     private let aiCopyButton = ModernButton(variant: .secondary, compact: true, title: AppLanguage.shared.t("ai.copy"))
     private let copyButton = ModernButton(variant: .primary, compact: false)
+    private let accessCheckbox = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+    private let codePill = HubActionControl()
+    private let codeLabel = HubTheme.makeLabel("", size: 12, weight: .medium, monospaced: true)
+    private let rotateCodeButton = ModernButton(variant: .icon, compact: true, leadingSymbol: "arrow.clockwise")
     private var qrBadge = QRCodeBadge()
+    private var codeCopiedState = false
 
-    init() {
+    override init() {
+        super.init()
         let iconBadge = IconBadge(
             size: 40,
             cornerRadius: 11,
@@ -351,8 +360,61 @@ final class TailscaleShareCard {
         let leftStack = HubTheme.makeStack([headerRow, tailscaleActionButton, aiCopyButton, copyButton], orientation: .vertical, alignment: .leading, spacing: 12)
         let spacer = HubTheme.makeSpacer(minWidth: 8, priority: .init(1))
         let mainRow = HubTheme.makeStack([leftStack, spacer, qrBadge.view], orientation: .horizontal, alignment: .centerY, spacing: 14)
-        view.addSubview(mainRow)
-        mainRow.pinEdges(to: view)
+
+        accessCheckbox.translatesAutoresizingMaskIntoConstraints = false
+        accessCheckbox.target = self
+        accessCheckbox.action = #selector(accessToggled(_:))
+        accessCheckbox.setContentHuggingPriority(.required, for: .horizontal)
+
+        codePill.wantsLayer = true
+        codePill.translatesAutoresizingMaskIntoConstraints = false
+        codePill.tracksHover = true
+        codePill.layer?.cornerRadius = 8
+        codePill.layer?.cornerCurve = .continuous
+        codePill.layer?.borderWidth = 1
+        codePill.focusRingCornerRadius = 8
+        codeLabel.alignment = .center
+        codeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        codePill.addSubview(codeLabel)
+        codeLabel.pinEdges(to: codePill, horizontal: 10, vertical: 0)
+        codePill.pinSize(width: 92, height: 28)
+        codePill.onAppearance = { [weak self] ctrl, dark, hovering in
+            guard let layer = ctrl.layer else { return }
+            if self?.codeCopiedState == true {
+                layer.backgroundColor = NSColor.systemGreen.withAlphaComponent(dark ? 0.24 : 0.14).cgColor
+                layer.borderColor = NSColor.systemGreen.withAlphaComponent(0.65).cgColor
+            } else if dark {
+                layer.backgroundColor = NSColor.white.withAlphaComponent(hovering ? 0.12 : 0.07).cgColor
+                layer.borderColor = NSColor.white.withAlphaComponent(hovering ? 0.24 : 0.14).cgColor
+            } else {
+                layer.backgroundColor = NSColor.labelColor.withAlphaComponent(hovering ? 0.09 : 0.05).cgColor
+                layer.borderColor = NSColor.labelColor.withAlphaComponent(hovering ? 0.20 : 0.12).cgColor
+            }
+        }
+        codePill.onClick = { [weak self] in self?.onCopyAccessCode?() }
+
+        rotateCodeButton.setContentHuggingPriority(.required, for: .horizontal)
+        rotateCodeButton.onClick = { [weak self] in self?.onRotateAccessCode?() }
+
+        let accessRow = HubTheme.makeStack(
+            [accessCheckbox, HubTheme.makeSpacer(minWidth: 8, priority: .init(1)), codePill, rotateCodeButton],
+            orientation: .horizontal,
+            alignment: .centerY,
+            spacing: 6
+        )
+
+        let rootStack = HubTheme.makeStack(
+            [mainRow, HubTheme.makeDivider(alpha: 0.45), accessRow],
+            orientation: .vertical,
+            alignment: .width,
+            spacing: 12
+        )
+        view.addSubview(rootStack)
+        rootStack.pinEdges(to: view)
+    }
+
+    @objc private func accessToggled(_ sender: NSButton) {
+        onToggleTailscaleAuth?(sender.state == .on)
     }
 
     func update(state: HubState, lang: AppLanguage) {
@@ -403,6 +465,34 @@ final class TailscaleShareCard {
             configureShareCopyButton(copyButton, copied: state.copied, lang: lang)
         }
         qrBadge.update(url: state.remoteURL)
+
+        accessCheckbox.attributedTitle = NSAttributedString(
+            string: lang.t("tsAuth.label"),
+            attributes: [
+                .font: NSFont.systemFont(ofSize: 12.5),
+                .foregroundColor: NSColor.labelColor
+            ]
+        )
+        accessCheckbox.state = state.tailscaleAuth ? .on : .off
+        accessCheckbox.toolTip = lang.t("tsAuth.tooltip")
+
+        let showCode = state.tailscaleAuth && !state.directToken.isEmpty
+        codePill.isHidden = !showCode
+        rotateCodeButton.isHidden = !showCode
+        if showCode {
+            let formatted = state.directToken.count == 6
+                ? "\(state.directToken.prefix(3)) \(state.directToken.suffix(3))"
+                : state.directToken
+            codeCopiedState = state.codeCopied
+            codeLabel.stringValue = state.codeCopied ? lang.t("share.copied") : formatted
+            codeLabel.textColor = state.codeCopied ? .systemGreen : .labelColor
+            codePill.toolTip = lang.t("tsAuth.copyCode")
+            codePill.customAccessibilityLabel = state.codeCopied ? lang.t("share.copied") : "\(lang.t("tsAuth.label")) \(state.directToken)"
+            codePill.refreshAppearance()
+            let rotateHelp = lang.t("tsAuth.rotateHelp")
+            rotateCodeButton.toolTip = rotateHelp
+            rotateCodeButton.customAccessibilityLabel = rotateHelp
+        }
     }
 }
 

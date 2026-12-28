@@ -1,0 +1,239 @@
+name: Fork Builds (Windows & macOS)
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version override (e.g. 2.5.1)'
+        required: false
+        default: ''
+      publish_release:
+        description: 'Publish GitHub Release on colorprint/tailremote'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  ESBUILD_VERSION: '0.28.2'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  meta:
+    name: Resolve Version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      tag: ${{ steps.v.outputs.tag }}
+      publish: ${{ steps.v.outputs.publish }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - id: v
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_PUBLISH: ${{ inputs.publish_release }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$INPUT_VERSION" ]]; then
+            RAW="$INPUT_VERSION"
+          elif [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            RAW="${GITHUB_REF_NAME}"
+          else
+            RAW=$(sed -n 's/.*set(TAILREMOTE_VERSION "\([^"]*\)").*/\1/p' windows/CMakeLists.txt | head -n1)
+            RAW="${RAW:-2.5.1}"
+          fi
+          NUMERIC=$(echo "${RAW#v}" | sed -n 's/^\([0-9]\+\.[0-9]\+\.[0-9]\+\).*/\1/p')
+          NUMERIC="${NUMERIC:-2.5.1}"
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "${GITHUB_REF_TYPE}" != "tag" ]]; then
+            TAG="v${RAW#v}"
+          fi
+          PUBLISH="false"
+          if [[ "${GITHUB_REF_TYPE}" == "tag" || "$INPUT_PUBLISH" == "true" ]]; then
+            PUBLISH="true"
+          fi
+          echo "version=${NUMERIC}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "publish=${PUBLISH}" >> "$GITHUB_OUTPUT"
+
+  build-windows:
+    name: Build Windows x64 (Unsigned)
+    needs: meta
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Cache Mbed TLS (Windows x64)
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: tailrtc/.deps/mbedtls-min
+          key: mbedtls-win-x64-${{ hashFiles('tailrtc/scripts/build_mbedtls_min.ps1', 'tailrtc/third_party/mbedtls_tailrtc_config.h', 'tailrtc/third_party/cng_alt/**') }}
+
+      - name: Install pinned esbuild and terser
+        shell: pwsh
+        run: |
+          npm install -g --ignore-scripts "esbuild@$env:ESBUILD_VERSION" terser@5.44.1
+          $npmRoot = (npm root -g).Trim()
+          $resolved = $null
+          foreach ($cand in @(
+            (Join-Path $npmRoot 'esbuild\node_modules\@esbuild\win32-x64\esbuild.exe'),
+            (Join-Path $npmRoot '@esbuild\win32-x64\esbuild.exe')
+          )) {
+            if (Test-Path -LiteralPath $cand) {
+              $resolved = $cand
+              break
+            }
+          }
+          if (-not $resolved) { throw "Pinned esbuild binary not found under $npmRoot" }
+          $actual = (& $resolved --version).Trim()
+          if ($actual -ne $env:ESBUILD_VERSION) { throw "Expected esbuild $env:ESBUILD_VERSION, got $actual" }
+          "ESBUILD_PATH=$resolved" >> $env:GITHUB_ENV
+
+      - name: Build Windows x64 binaries and tests
+        id: build
+        shell: pwsh
+        run: |
+          $cache = "$env:RUNNER_TEMP\TailRemoteBuild"
+          $out = (& ./windows/build.ps1 -Architecture x64 -Version "${{ needs.meta.outputs.version }}" -Cache $cache -UnitTests -HttpTests | Select-Object -Last 1)
+          if (-not (Test-Path -LiteralPath (Join-Path $out 'TailRemote.exe'))) {
+            throw "TailRemote.exe not found in $out"
+          }
+          "out_dir=$out" >> $env:GITHUB_OUTPUT
+          "build_dir=$(Split-Path -Parent $out)" >> $env:GITHUB_OUTPUT
+          "cache=$cache" >> $env:GITHUB_OUTPUT
+
+      - name: Run Windows unit and HTTP contract tests
+        shell: pwsh
+        run: |
+          python -m pip install --disable-pip-version-check -r windows/requirements-release.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Windows release dependency installation failed' }
+          ctest --test-dir "${{ steps.build.outputs.build_dir }}" -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { throw 'Windows unit tests failed' }
+          $httpHost = Join-Path "${{ steps.build.outputs.out_dir }}" 'tailremote-http-test.exe'
+          python tests/windows/test_http_contract.py --host "$httpHost"
+          if ($LASTEXITCODE -ne 0) { throw 'Windows HTTP contract tests failed' }
+
+      - name: Package Windows x64 release artifacts
+        shell: pwsh
+        run: |
+          ./windows/release.ps1 -Architecture x64 -Version "${{ needs.meta.outputs.version }}" -Cache "${{ steps.build.outputs.cache }}" -SkipBuild
+          python windows/tests/verify_packaged_release.py "dist/TailRemote-${{ needs.meta.outputs.version }}-windows-x64-setup.exe" "dist/TailRemote-${{ needs.meta.outputs.version }}-windows-x64.zip"
+          if ($LASTEXITCODE -ne 0) { throw 'Windows packaged release verification failed' }
+
+      - name: Upload Windows x64 packages
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-x64-unsigned
+          if-no-files-found: error
+          path: |
+            dist/TailRemote-${{ needs.meta.outputs.version }}-windows-x64-setup.exe
+            dist/TailRemote-${{ needs.meta.outputs.version }}-windows-x64.zip
+
+  build-macos:
+    name: Build macOS arm64 (Ad-hoc Signed)
+    needs: meta
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Set macOS bundle version
+        run: |
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${{ needs.meta.outputs.version }}" macos/Packaging/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${{ needs.meta.outputs.version }}" macos/Packaging/Info.plist
+
+      - name: Cache Mbed TLS (macOS arm64)
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: tailrtc/.deps/mbedtls-min
+          key: mbedtls-macos-${{ runner.arch }}-${{ hashFiles('tailrtc/scripts/build_mbedtls_min.sh', 'tailrtc/third_party/mbedtls_tailrtc_config.h', 'tailrtc/third_party/apple_alt/**') }}
+
+      - name: Install pinned esbuild and terser
+        run: |
+          ESBUILD_DIR="$RUNNER_TEMP/esbuild"
+          npm install --prefix "$ESBUILD_DIR" --no-save --ignore-scripts "esbuild@${ESBUILD_VERSION}" terser@5.44.1
+          ESBUILD_BIN="$ESBUILD_DIR/node_modules/@esbuild/darwin-arm64/bin/esbuild"
+          if [[ ! -x "$ESBUILD_BIN" ]]; then
+            ESBUILD_BIN="$ESBUILD_DIR/node_modules/.bin/esbuild"
+          fi
+          [[ -x "$ESBUILD_BIN" ]] || { echo "::error::Pinned esbuild binary not found in $ESBUILD_DIR"; exit 1; }
+          echo "ESBUILD_PATH=$ESBUILD_BIN" >> "$GITHUB_ENV"
+          echo "TERSER_PATH=$ESBUILD_DIR/node_modules/.bin/terser" >> "$GITHUB_ENV"
+
+      - name: Build minimal Mbed TLS 3.6.x
+        run: ./tailrtc/scripts/build_mbedtls_min.sh
+
+      - name: Run macOS HostHTTPServerTests
+        run: swift test --package-path macos --filter HostHTTPServerTests
+
+      - name: Build and package macOS arm64 app (ad-hoc)
+        run: |
+          set -euo pipefail
+          TAILREMOTE_UI_TEST=0 SIGN_IDENTITY=- ./macos/build.sh --release
+          APP="macos/.build/TailRemote.app"
+          V="${{ needs.meta.outputs.version }}"
+          DIST="macos/dist"
+          STAGING="$DIST/.dmg-staging"
+          rm -rf "$DIST"
+          mkdir -p "$STAGING"
+          cp -R "$APP" "$STAGING/TailRemote.app"
+          ln -s /Applications "$STAGING/Applications"
+          ditto -c -k --norsrc --noextattr --keepParent "$APP" "$DIST/TailRemote-${V}-macos-arm64.zip"
+          hdiutil create -volname "TailRemote" -srcfolder "$STAGING" -fs HFS+ -layout NONE -ov -format UDZO "$DIST/TailRemote-${V}-macos-arm64.dmg" >/dev/null
+          rm -rf "$STAGING"
+          ls -lh "$DIST"
+
+      - name: Upload macOS arm64 packages
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: macos-arm64-adhoc
+          if-no-files-found: error
+          path: |
+            macos/dist/TailRemote-${{ needs.meta.outputs.version }}-macos-arm64.zip
+            macos/dist/TailRemote-${{ needs.meta.outputs.version }}-macos-arm64.dmg
+
+  publish-fork-release:
+    name: Publish Fork Release
+    needs: [meta, build-windows, build-macos]
+    if: needs.meta.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: windows-x64-unsigned
+          path: release-artifacts
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: macos-arm64-adhoc
+          path: release-artifacts
+
+      - name: Generate SHA-256 checksums and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.meta.outputs.tag }}
+          VERSION: ${{ needs.meta.outputs.version }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          cd release-artifacts
+          sha256sum TailRemote-* > SHA256SUMS.txt
+          ls -la
+          NOTES="Minimal fork of TailRemote v${VERSION} adding a Tailscale access code / PIN gate (enabled by default), per-device 'Remember this device' option, instant session revocation on rotation/change, and GUI + CLI controls (tailremote auth ...).\n\nWindows builds are unsigned; macOS builds are ad-hoc signed."
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" --repo "$REPO" --clobber *
+          else
+            gh release create "$TAG" --repo "$REPO" --title "TailRemote Fork ${TAG}" --notes "$(printf '%b' "$NOTES")" *
+          fi

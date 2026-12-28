@@ -221,6 +221,8 @@ void copyTextToClipboard(const std::wstring &text, UINT timerId, UINT durationMs
                 if (ok) {
                     if (timerId == 2)
                         tsCopied = true;
+                    if (timerId == 15)
+                        tsCodeCopied = true;
                     if (timerId == 4)
                         directCopied = true;
                     if (timerId == 12)
@@ -553,6 +555,25 @@ void activate(int id) {
         } else {
             startUpdateCheck(true);
         }
+        return;
+    }
+    case TsAuthToggle: {
+        bool next = !model.tailscaleAuth;
+        model.tailscaleAuth = next;
+        render();
+        auto doc = tv::MutJsonDoc::object();
+        doc.root().set("tailscaleAuth", next);
+        sendDirectAction(doc.dump());
+        return;
+    }
+    case TsCodePill: {
+        copyTextToClipboard(model.accessToken, 15);
+        return;
+    }
+    case TsRotateBtn: {
+        auto doc = tv::MutJsonDoc::object();
+        doc.root().set("rotateToken", true);
+        sendDirectAction(doc.dump());
         return;
     }
     case TabTailscale:

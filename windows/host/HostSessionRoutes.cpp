@@ -186,6 +186,10 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
                 if (directIp.empty()) return replyError(res, "No active IPv4 interface available for Direct Network.", 500);
                 hostIPs = {std::move(directIp)};
             } else {
+                if (!test && !local(r) && directCfg.tailscaleAuth && !directCfg.token.empty() &&
+                    !isTailnetCookieValid(r, directCfg.token)) {
+                    return replyError(res, "Authentication required.", 401);
+                }
                 hostIPs = net.candidateIps();
                 if (hostIPs.empty()) return replyError(res, "No Tailscale IP address", 400);
                 if (!test) {
@@ -211,6 +215,10 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
                 rejectStatus = 429;
                 rejectMsg = "Host session limit reached";
             } else if (isDirect && (!directCfg.enabled || !isDirectCookieValid(r, directCfg.token))) {
+                rejectStatus = 401;
+                rejectMsg = "Authentication required.";
+            } else if (!isDirect && !test && !local(r) && directCfg.tailscaleAuth && !directCfg.token.empty() &&
+                       !isTailnetCookieValid(r, directCfg.token)) {
                 rejectStatus = 401;
                 rejectMsg = "Authentication required.";
             } else {
@@ -271,6 +279,11 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
         {
             std::lock_guard lock(mutex);
             if (isDirect && (!directCfg.enabled || !isDirectCookieValid(r, directCfg.token))) {
+                sessions.erase(key);
+                return replyError(res, "Authentication required.", 401);
+            }
+            if (!isDirect && !test && !local(r) && directCfg.tailscaleAuth && !directCfg.token.empty() &&
+                !isTailnetCookieValid(r, directCfg.token)) {
                 sessions.erase(key);
                 return replyError(res, "Authentication required.", 401);
             }

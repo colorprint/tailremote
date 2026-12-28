@@ -6,7 +6,7 @@ final class AppUpdater {
     static let shared = AppUpdater()
     static let didChangeNotification = Notification.Name("TailRemoteAppUpdaterDidChange")
 
-    nonisolated static let manifestURL = URL(string: "https://updates.tailremote.com/latest.json")!
+    nonisolated static let manifestURL = URL(string: "https://raw.githubusercontent.com/colorprint/tailremote/main/updates/latest.json")!
     private static let appBundleRequiredMessage = "Automatic updates are only available when running from TailRemote.app."
 
     enum State: Equatable {

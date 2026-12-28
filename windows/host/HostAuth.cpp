@@ -29,7 +29,7 @@ std::string peerIP(const Req& req) {
 std::string directPeerIP(const Req& req) {
     return req.remote_addr.empty() ? "unknown" : req.remote_addr;
 }
-static bool extractDirectCookie(const Req& req, std::string& out) {
+static bool extractCookie(const Req& req, std::string_view name, std::string& out) {
     if (!req.has_header("Cookie")) return false;
     std::string header = req.get_header_value("Cookie");
     size_t pos = 0;
@@ -37,7 +37,7 @@ static bool extractDirectCookie(const Req& req, std::string& out) {
         size_t semi = header.find(';', pos);
         std::string part = trim(header.substr(pos, semi == std::string::npos ? std::string::npos : semi - pos));
         auto eq = part.find('=');
-        if (eq != std::string::npos && part.substr(0, eq) == "tr_direct") {
+        if (eq != std::string::npos && part.substr(0, eq) == name) {
             out = part.substr(eq + 1);
             return true;
         }
@@ -49,7 +49,12 @@ static bool extractDirectCookie(const Req& req, std::string& out) {
 bool isDirectCookieValid(const Req& req, const std::string& token) {
     if (token.empty()) return false;
     std::string val;
-    return extractDirectCookie(req, val) && constantTimeEqual(val, token);
+    return extractCookie(req, "tr_direct", val) && constantTimeEqual(val, token);
+}
+bool isTailnetCookieValid(const Req& req, const std::string& token) {
+    if (token.empty()) return false;
+    std::string val;
+    return extractCookie(req, "tr_tailnet", val) && constantTimeEqual(val, token);
 }
 
 namespace {
@@ -108,15 +113,26 @@ void clearAuthFailuresLocked(AuthFailures& authFailures, const std::string& peer
 bool originMatches(const std::string& actual, const std::string& expected) {
     return !actual.empty() && toLowerCopy(actual) == toLowerCopy(expected);
 }
-std::string makeDirectCookie(const std::string& token, bool secure) {
-    std::string c = "tr_direct=" + token + "; HttpOnly; SameSite=Lax; Path=/; Max-Age=31536000";
-    if (secure) c += "; Secure";
+std::string makeAuthCookie(std::string_view name, const std::string& token, bool secure, bool remember) {
+    std::string c;
+    c.reserve(name.size() + token.size() + 64);
+    c.append(name).push_back('=');
+    c.append(token).append("; HttpOnly; SameSite=Lax; Path=/");
+    if (secure) c.append("; Secure");
+    if (remember) c.append("; Max-Age=31536000");
     return c;
 }
-std::string makeClearDirectCookie(bool secure) {
-    std::string c = "tr_direct=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0";
-    if (secure) c += "; Secure";
+std::string makeClearAuthCookie(std::string_view name, bool secure) {
+    std::string c;
+    c.reserve(name.size() + 56);
+    c.append(name).append("=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0");
+    if (secure) c.append("; Secure");
     return c;
+}
+bool isTailnetAuthExempt(const Req& r) {
+    if (r.method == "GET" && r.path == "/api/device") return true;
+    if ((r.method == "GET" || r.method == "POST") && r.path == "/api/control-state") return true;
+    return false;
 }
 bool isLoopbackPeerSystemTailscaled(int clientPort, int serverPort) {
     if (clientPort <= 0 || clientPort > 65535 || serverPort <= 0 || serverPort > 65535) return false;
@@ -277,7 +293,112 @@ void registerTailnetAuth(http::Server& server, HostState& state) {
         if (!checkBodyLimit(r, res)) {
             return http::Server::HandlerResponse::Handled;
         }
+        if (!hostLocal) {
+            bool tsAuthEnabled = false;
+            bool hasToken = false;
+            {
+                std::lock_guard lock(state.mutex);
+                tsAuthEnabled = state.directCfg.tailscaleAuth;
+                hasToken = !state.directCfg.token.empty();
+            }
+            if (tsAuthEnabled && hasToken) {
+                if (r.path == "/api/auth" && r.method == "POST") {
+                    return http::Server::HandlerResponse::Unhandled;
+                }
+                if (isTailnetAuthExempt(r)) {
+                    return http::Server::HandlerResponse::Unhandled;
+                }
+                const std::string peer = peerIP(r);
+                bool cookieAuth = false;
+                std::string cookieVal;
+                if (extractCookie(r, "tr_tailnet", cookieVal)) {
+                    const auto now = Clock::now();
+                    int retryAfter = 0;
+                    bool invalidCookie = false;
+                    {
+                        std::lock_guard lock(state.mutex);
+                        retryAfter = rateLimitRetryAfterLocked(state.authFailures, peer, now);
+                        if (retryAfter == 0) {
+                            if (!state.directCfg.token.empty() && constantTimeEqual(cookieVal, state.directCfg.token)) {
+                                cookieAuth = true;
+                            } else {
+                                invalidCookie = true;
+                                recordAuthFailureLocked(state.authFailures, peer, now);
+                                retryAfter = rateLimitRetryAfterLocked(state.authFailures, peer, now);
+                            }
+                        }
+                    }
+                    if (invalidCookie) {
+                        res.set_header("Set-Cookie", makeClearAuthCookie("tr_tailnet", true));
+                    }
+                    if (retryAfter > 0) {
+                        replyAuthError(res, "Too many failed attempts. Try again in a minute.", 429, retryAfter);
+                        return http::Server::HandlerResponse::Handled;
+                    }
+                }
+                if (r.path.starts_with("/api/") && !cookieAuth) {
+                    replyAuthError(res, "Authentication required.", 401);
+                    return http::Server::HandlerResponse::Handled;
+                }
+            }
+        }
         return http::Server::HandlerResponse::Unhandled;
+    });
+
+    server.Post("/api/auth", [&state](const Req& r, Res& res) {
+        if (state.local(r)) {
+            auto okDoc = MutJsonDoc::object();
+            okDoc.root().set("ok", true);
+            reply(res, okDoc, 200);
+            return;
+        }
+        bool tsAuthEnabled = false;
+        bool hasToken = false;
+        {
+            std::lock_guard lock(state.mutex);
+            tsAuthEnabled = state.directCfg.tailscaleAuth;
+            hasToken = !state.directCfg.token.empty();
+        }
+        if (!tsAuthEnabled || !hasToken) {
+            auto okDoc = MutJsonDoc::object();
+            okDoc.root().set("ok", true);
+            reply(res, okDoc, 200);
+            return;
+        }
+        const std::string peer = peerIP(r);
+        auto bodyDoc = JsonDoc::parse(r.body);
+        auto body = bodyDoc.root();
+        const bool validBody = body.isObject() && body["token"].isString();
+        if (!validBody) {
+            int retryAfter = 0;
+            {
+                std::lock_guard lock(state.mutex);
+                retryAfter = rateLimitRetryAfterLocked(state.authFailures, peer, Clock::now());
+            }
+            if (retryAfter > 0) {
+                replyAuthError(res, "Too many failed attempts. Try again in a minute.", 429, retryAfter);
+                return;
+            }
+            replyAuthError(res, "Enter the passcode to connect.", 400);
+            return;
+        }
+        const bool remember = body["remember"].isBool() ? body.boolean("remember", true) : true;
+        int retryAfter = 0;
+        std::string matchedToken;
+        const auto outcome = attemptDirectTokenAuth(state.mutex, state.directCfg, state.authFailures, peer,
+                                                    trim(body.str("token")), retryAfter, matchedToken);
+        if (outcome == DirectAuthResult::RateLimited) {
+            replyAuthError(res, "Too many failed attempts. Try again in a minute.", 429, retryAfter);
+            return;
+        }
+        if (outcome == DirectAuthResult::Wrong) {
+            replyAuthError(res, "Incorrect passcode.", 401);
+            return;
+        }
+        res.set_header("Set-Cookie", makeAuthCookie("tr_tailnet", matchedToken, true, remember));
+        auto okDoc = MutJsonDoc::object();
+        okDoc.root().set("ok", true);
+        reply(res, okDoc, 200);
     });
 }
 
@@ -322,7 +443,7 @@ void registerDirectAuth(http::Server& srv, HostState& state) {
                 res.set_header("X-Content-Type-Options", "nosniff");
                 if (outcome == DirectAuthResult::Ok) {
                     res.set_header("Referrer-Policy", "no-referrer");
-                    res.set_header("Set-Cookie", makeDirectCookie(matchedToken, isHTTPS));
+                    res.set_header("Set-Cookie", makeAuthCookie("tr_direct", matchedToken, isHTTPS, true));
                 }
                 res.set_content("", "text/plain");
                 return http::Server::HandlerResponse::Handled;
@@ -341,7 +462,7 @@ void registerDirectAuth(http::Server& srv, HostState& state) {
             if (outcome == DirectAuthResult::Ok) {
                 if (r.path == "/" || r.path == "/index.html" || r.path.starts_with("/display/")) {
                     res.set_header("Cache-Control", "no-store");
-                    res.set_header("Set-Cookie", makeDirectCookie(matchedToken, isHTTPS));
+                    res.set_header("Set-Cookie", makeAuthCookie("tr_direct", matchedToken, isHTTPS, true));
                     res.set_header("Referrer-Policy", "no-referrer");
                     return http::Server::HandlerResponse::Unhandled;
                 }
@@ -353,7 +474,7 @@ void registerDirectAuth(http::Server& srv, HostState& state) {
                 res.status = 302;
                 res.set_header("Location", safeLoc);
                 res.set_header("Cache-Control", "no-store");
-                res.set_header("Set-Cookie", makeDirectCookie(matchedToken, isHTTPS));
+                res.set_header("Set-Cookie", makeAuthCookie("tr_direct", matchedToken, isHTTPS, true));
                 res.set_header("X-Frame-Options", "DENY");
                 res.set_content("", "text/plain");
                 return http::Server::HandlerResponse::Handled;
@@ -378,7 +499,7 @@ void registerDirectAuth(http::Server& srv, HostState& state) {
 
         bool cookieAuth = false;
         std::string cookieVal;
-        if (extractDirectCookie(r, cookieVal)) {
+        if (extractCookie(r, "tr_direct", cookieVal)) {
             const auto now = Clock::now();
             int retryAfter = 0;
             bool invalidCookie = false;
@@ -396,7 +517,7 @@ void registerDirectAuth(http::Server& srv, HostState& state) {
                 }
             }
             if (invalidCookie) {
-                res.set_header("Set-Cookie", makeClearDirectCookie(isHTTPS));
+                res.set_header("Set-Cookie", makeClearAuthCookie("tr_direct", isHTTPS));
             }
             if (retryAfter > 0) {
                 replyAuthError(res, "Too many failed attempts. Try again in a minute.", 429, retryAfter);
@@ -440,6 +561,7 @@ void registerDirectAuth(http::Server& srv, HostState& state) {
             replyAuthError(res, "Enter the passcode to connect.", 400);
             return;
         }
+        const bool remember = body["remember"].isBool() ? body.boolean("remember", true) : true;
         int retryAfter = 0;
         std::string matchedToken;
         const auto outcome = attemptDirectTokenAuth(mutex, directCfg, authFailures, peer, trim(body.str("token")),
@@ -452,7 +574,7 @@ void registerDirectAuth(http::Server& srv, HostState& state) {
             replyAuthError(res, "Incorrect passcode.", 401);
             return;
         }
-        res.set_header("Set-Cookie", makeDirectCookie(matchedToken, false));
+        res.set_header("Set-Cookie", makeAuthCookie("tr_direct", matchedToken, false, remember));
         auto okDoc = MutJsonDoc::object();
         okDoc.root().set("ok", true);
         reply(res, okDoc, 200);

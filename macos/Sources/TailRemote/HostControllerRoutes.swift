@@ -128,11 +128,20 @@ extension HostController {
     }
 
     @inline(never)
-    func parseDirectPost(_ req: HostRequest) throws -> (enabled: Bool?, port: UInt16?, rotateToken: Bool) {
+    func parseDirectPost(_ req: HostRequest) throws -> (enabled: Bool?, port: UInt16?, rotateToken: Bool, tailscaleAuth: Bool?, token: String?) {
         guard req.local else { throw PlatformError("Local access required.", status: 403) }
         let body = try JSONObject.decode(req.body)
         let enabled = try JSONObject.optBool(body, "enabled")
+        let tailscaleAuth = try JSONObject.optBool(body, "tailscaleAuth")
         let rotateToken = try JSONObject.optBool(body, "rotateToken") == true
+        let rawToken = try JSONObject.optString(body, "token")
+        var normalizedToken: String?
+        if let rawToken {
+            guard let clean = DirectNetworkConfig.normalizedCustomToken(rawToken) else {
+                throw PlatformError("Access code must be 6 letters or digits.", status: 400)
+            }
+            normalizedToken = clean
+        }
         var portValue: UInt16?
         if let p = try JSONObject.optInt(body, "port") {
             guard (1024...65535).contains(p) else {
@@ -140,7 +149,7 @@ extension HostController {
             }
             portValue = UInt16(p)
         }
-        return (enabled, portValue, rotateToken)
+        return (enabled, portValue, rotateToken, tailscaleAuth, normalizedToken)
     }
 
     private struct ParsedOffer {
@@ -209,6 +218,10 @@ extension HostController {
         if req.direct {
             guard directConfig.enabled, req.directToken == directConfig.token else {
                 throw PlatformError("Direct access has expired.", status: 401)
+            }
+        } else if !req.local && directConfig.tailscaleAuth {
+            guard !directConfig.token.isEmpty, req.tailnetToken == directConfig.token else {
+                throw PlatformError("Authentication required.", status: 401)
             }
         }
         guard !isSameDeviceRequest(req) else {

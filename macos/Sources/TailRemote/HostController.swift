@@ -87,16 +87,29 @@ final class HostController {
     }
 
     @inline(never)
-    private func buildNextDirectConfig(enabled: Bool?, port: UInt16?, rotateToken: Bool) throws -> DirectNetworkConfig {
+    private func buildNextDirectConfig(
+        enabled: Bool?,
+        port: UInt16?,
+        rotateToken: Bool,
+        tailscaleAuth: Bool?,
+        customToken: String?
+    ) throws -> DirectNetworkConfig {
         var next = directConfig
         if let enabled { next.enabled = enabled }
+        if let tailscaleAuth { next.tailscaleAuth = tailscaleAuth }
         if let port {
             guard DirectNetworkConfig.isValidPort(port) else {
                 throw PlatformError("Direct port must be between 1024 and 65535 (excluding 7443 and 17581).", status: 400)
             }
             next.port = port
         }
-        if rotateToken || (next.enabled && next.token.isEmpty) {
+        if let customToken {
+            guard let normalized = DirectNetworkConfig.normalizedCustomToken(customToken) else {
+                throw PlatformError("Access code must be 6 letters or digits.", status: 400)
+            }
+            next.token = normalized
+        }
+        if rotateToken || (customToken == nil && (next.enabled || next.tailscaleAuth) && next.token.isEmpty) {
             next.token = DirectNetworkConfig.generateToken()
         }
         return next
@@ -106,6 +119,8 @@ final class HostController {
         enabled: Bool? = nil,
         port: UInt16? = nil,
         rotateToken: Bool = false,
+        tailscaleAuth: Bool? = nil,
+        customToken: String? = nil,
         completion: @escaping @MainActor (Result<DirectNetworkConfig, Error>) -> Void
     ) {
         if directUpdating {
@@ -114,12 +129,26 @@ final class HostController {
                     completion(.failure(PlatformError("Host unavailable.", status: 500)))
                     return
                 }
-                self.runUpdateDirect(enabled: enabled, port: port, rotateToken: rotateToken, completion: completion)
+                self.runUpdateDirect(
+                    enabled: enabled,
+                    port: port,
+                    rotateToken: rotateToken,
+                    tailscaleAuth: tailscaleAuth,
+                    customToken: customToken,
+                    completion: completion
+                )
             }
             return
         }
         directUpdating = true
-        runUpdateDirect(enabled: enabled, port: port, rotateToken: rotateToken, completion: completion)
+        runUpdateDirect(
+            enabled: enabled,
+            port: port,
+            rotateToken: rotateToken,
+            tailscaleAuth: tailscaleAuth,
+            customToken: customToken,
+            completion: completion
+        )
     }
 
     private func finishDirectUpdate() {
@@ -135,11 +164,19 @@ final class HostController {
         enabled: Bool?,
         port: UInt16?,
         rotateToken: Bool,
+        tailscaleAuth: Bool?,
+        customToken: String?,
         completion: @escaping @MainActor (Result<DirectNetworkConfig, Error>) -> Void
     ) {
         let next: DirectNetworkConfig
         do {
-            next = try buildNextDirectConfig(enabled: enabled, port: port, rotateToken: rotateToken)
+            next = try buildNextDirectConfig(
+                enabled: enabled,
+                port: port,
+                rotateToken: rotateToken,
+                tailscaleAuth: tailscaleAuth,
+                customToken: customToken
+            )
         } catch {
             directError = error.localizedDescription
             finishDirectUpdate()
@@ -159,8 +196,12 @@ final class HostController {
             }
             do {
                 try SettingsStore.saveDirectNetwork(next)
-                if !next.enabled || next.token != self.directConfig.token {
+                let tokenChanged = next.token != self.directConfig.token
+                if (!next.enabled && self.directConfig.enabled) || tokenChanged {
                     self.media.endDirectViewers()
+                }
+                if (next.tailscaleAuth && !self.directConfig.tailscaleAuth) || (next.tailscaleAuth && tokenChanged) {
+                    self.media.endTailnetViewers()
                 }
                 self.directListening = next.enabled
                 self.directConfig = next
@@ -205,6 +246,7 @@ final class HostController {
         }
         var payload: [String: Any] = [
             "enabled": directConfig.enabled,
+            "tailscaleAuth": directConfig.tailscaleAuth,
             "listening": directListening,
             "port": Int(directConfig.port),
             "addresses": addresses
@@ -263,7 +305,13 @@ final class HostController {
             case ("POST", "/api/direct"):
                 let parsed = try parseDirectPost(req)
                 _ = try await withCheckedThrowingContinuation { (cont: CheckedContinuation<DirectNetworkConfig, Error>) in
-                    updateDirect(enabled: parsed.enabled, port: parsed.port, rotateToken: parsed.rotateToken) { cont.resume(with: $0) }
+                    updateDirect(
+                        enabled: parsed.enabled,
+                        port: parsed.port,
+                        rotateToken: parsed.rotateToken,
+                        tailscaleAuth: parsed.tailscaleAuth,
+                        customToken: parsed.token
+                    ) { cont.resume(with: $0) }
                 }
                 response = directStatusPayload(includeToken: true)
             case ("POST", "/api/offer"):

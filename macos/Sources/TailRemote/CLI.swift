@@ -52,6 +52,8 @@ enum TailRemoteCLI {
             code = runDisplay(args: rest)
         case "direct":
             code = runDirect(args: rest)
+        case "auth":
+            code = runAuth(args: rest)
         case "wake":
             code = runWake(args: rest)
         default:
@@ -79,6 +81,8 @@ enum TailRemoteCLI {
           tailremote direct on [--port N]    Enable Direct Network (LAN / VPN) listener
           tailremote direct off              Disable Direct Network listener
           tailremote direct rotate-token     Generate a new Direct Network access token
+          tailremote auth <show|on|off|rotate|set CODE>
+                                             Manage Tailscale access code / PIN protection
           tailremote wake <peer|mac>         Send Wake-on-LAN packet to an offline peer or MAC
           tailremote --help                  Show this help message
 
@@ -276,6 +280,88 @@ enum TailRemoteCLI {
 
         default:
             return fail("Unknown display subcommand: " + action)
+        }
+    }
+
+    @inline(never)
+    private static func runAuth(args: [String]) -> Int32 {
+        let action = args.first ?? "show"
+        if action == "show" {
+            if let status = fetchStatus() {
+                let direct = dictVal(status, "direct")
+                let tsAuth = (direct?["tailscaleAuth"] as? Bool) ?? true
+                let tok = rawStr(direct, "token") ?? ""
+                if tsAuth {
+                    outKV("Access:   ", tok.isEmpty ? "required" : "required (" + tok + ")")
+                } else {
+                    puts("Access:   disabled")
+                }
+                return 0
+            }
+            let cfg = SettingsStore.loadDirectNetwork()
+            if cfg.tailscaleAuth {
+                outKV("Access:   ", cfg.token.isEmpty ? "required" : "required (" + cfg.token + ")")
+            } else {
+                puts("Access:   disabled")
+            }
+            return 0
+        }
+
+        var setTailscaleAuth: Bool?
+        var rotateToken = false
+        var customToken: String?
+        let json: String
+        switch action {
+        case "on":
+            setTailscaleAuth = true
+            json = "{\"tailscaleAuth\":true}"
+        case "off":
+            setTailscaleAuth = false
+            json = "{\"tailscaleAuth\":false}"
+        case "rotate":
+            rotateToken = true
+            json = "{\"rotateToken\":true}"
+        case "set":
+            guard args.count >= 2 else {
+                return failC("Usage: tailremote auth set <CODE>")
+            }
+            guard let normalized = DirectNetworkConfig.normalizedCustomToken(args[1]) else {
+                return failC("Access code must be 6 letters or digits (Crockford Base32).")
+            }
+            customToken = normalized
+            json = "{\"token\":\"" + normalized + "\"}"
+        default:
+            return failC("Usage: tailremote auth <show|on|off|rotate|set CODE>")
+        }
+
+        let result = localRequest(method: "POST", path: "/api/direct", body: Data(json.utf8), timeout: 10)
+        switch result {
+        case .notRunning:
+            var cfg = SettingsStore.loadDirectNetwork()
+            if let setTailscaleAuth { cfg.tailscaleAuth = setTailscaleAuth }
+            if let customToken { cfg.token = customToken }
+            if rotateToken || (customToken == nil && (cfg.enabled || cfg.tailscaleAuth) && cfg.token.isEmpty) {
+                cfg.token = DirectNetworkConfig.generateToken()
+            }
+            do {
+                try SettingsStore.saveDirectNetwork(cfg)
+            } catch {
+                return fail(error.localizedDescription)
+            }
+            let suffix = (cfg.tailscaleAuth && !cfg.token.isEmpty) ? " (" + cfg.token + ")" : ""
+            outKV("Access:   ", (cfg.tailscaleAuth ? "required" : "disabled") + suffix + " (applies on next `tailremote start`)")
+            return 0
+        case .transportError(let message):
+            return fail(message)
+        case .response(let code, let data):
+            guard code == 200, let obj = parseJSON(data) else {
+                return fail(extractError(data) ?? "Could not update access code settings.")
+            }
+            let tsAuth = (obj["tailscaleAuth"] as? Bool) ?? true
+            let tok = rawStr(obj, "token") ?? ""
+            let suffix = (tsAuth && !tok.isEmpty) ? " (" + tok + ")" : ""
+            outKV("Access:   ", (tsAuth ? "required" : "disabled") + suffix)
+            return 0
         }
     }
 
@@ -495,6 +581,13 @@ enum TailRemoteCLI {
         outKV("Host:     ", "macOS " + osStr + " (" + arch + "), codecs=" + (codecList.isEmpty ? "none" : codecList))
         puts(ready ? "Status:   Ready" : "Status:   Action required")
         outKV("URL:      ", url ?? "(unavailable)")
+        let tsAuth = (direct?["tailscaleAuth"] as? Bool) ?? true
+        let accessToken = rawStr(direct, "token") ?? ""
+        if tsAuth {
+            outKV("Access:   ", accessToken.isEmpty ? "required" : "required (" + accessToken + ")")
+        } else {
+            puts("Access:   disabled")
+        }
         if directEnabled {
             printSection("Direct:   enabled (port " + String(directPort) + ")", directURLs)
         } else {

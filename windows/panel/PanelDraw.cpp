@@ -184,13 +184,26 @@ static void drawControl(int id) {
             auto *tf = fmtMono ? fmtMono.Get() : fmtSmall.Get();
             drawText(controls[FooterVersion].text, tf, pxf(6.0f), 0.0f, float(bw) - pxf(12.0f), float(bh), hot ? ink : muted);
         }
-    } else if (id == Login || id == RemoteUnlock) {
-        bool checked = id == Login ? model.login : model.remoteUnlock;
+    } else if (id == Login || id == RemoteUnlock || id == TsAuthToggle) {
+        bool checked = id == Login ? model.login : (id == RemoteUnlock ? model.remoteUnlock : model.tailscaleAuth);
         float cbSize = pxf(15.0f);
         float cbY = (float(bh) - cbSize) * 0.5f;
         drawCheckbox(pxf(2.0f), cbY, cbSize, checked, hot, enabled);
         drawText(controls[id].text, fmtRegular.Get(), cbSize + pxf(8.0f), 0.0f,
-                 float(bw) - cbSize - pxf(8.0f), float(bh), enabled ? muted : line);
+                 float(bw) - cbSize - pxf(8.0f), float(bh), enabled ? (id == TsAuthToggle ? ink : muted) : line);
+    } else if (id == TsCodePill) {
+        COLORREF fill = tsCodeCopied ? goodPill : pressed ? tint : hot ? btnHover : segTrack;
+        COLORREF edge = tsCodeCopied ? good : hot ? muted : line;
+        COLORREF fg = tsCodeCopied ? goodText : ink;
+        fillRoundRect(0.0f, 0.0f, float(bw), float(bh), pxf(8.0f), fill, edge, (tsCodeCopied || hot) ? 1.0f : 0.7f, 1.0f);
+        auto *tf = tsCodeCopied ? fmtSemiBold.Get() : (fmtMono ? fmtMono.Get() : fmtRegular.Get());
+        drawText(controls[id].text, tf, pxf(6.0f), 0.0f, float(bw) - pxf(12.0f), float(bh), fg,
+                 DWRITE_TEXT_ALIGNMENT_CENTER);
+    } else if (id == TsRotateBtn) {
+        COLORREF fill = !enabled ? bg : pressed ? tint : hot ? btnHover : card;
+        COLORREF edge = !enabled ? line : hot ? muted : line;
+        fillRoundRect(0.0f, 0.0f, float(bw), float(bh), pxf(8.0f), fill, edge, 1.0f, 1.0f);
+        drawRotateIcon(float(bw) * 0.5f, float(bh) * 0.5f, enabled ? ink : muted);
     } else if (id >= FirstPeer) {
         size_t index = id - FirstPeer;
         if (hot || pressed)
@@ -600,6 +613,12 @@ void paint() {
         if (shareTab == ShareTab::Tailscale) {
             drawLaptopTile(pxf(36.0f), pxf(cardTopF + 15.0f), pxf(40.0f), pxf(40.0f), pxf(10.0f), false,
                            model.deviceType == "desktop");
+            if (model.reachable && cardH >= 110.0f) {
+                auto divBr = makeBrush(dividerLine);
+                const float divY = cardTopF + cardH - 44.0f;
+                rt->DrawLine(D2D1::Point2F(pxf(36.0f), pxf(divY)),
+                             D2D1::Point2F(pxf(float(width - 36)), pxf(divY)), divBr.Get(), 1.0f);
+            }
         } else if (model.directEnabled && cardH >= 120.0f) {
             auto divBr = makeBrush(dividerLine);
             const float divY = cardTopF + (model.directError.empty() ? 61.0f : 103.0f);
@@ -617,9 +636,9 @@ void paint() {
         rt->SetTransform(D2D1::Matrix3x2F::Identity());
         rt->PushAxisAlignedClip(D2D1::RectF(0, float(px(82)-scrollY), float(client.right),
                                             pxf(82 + cardH)-scrollY), D2D1_ANTIALIAS_MODE_ALIASED);
-        for (int id : {HostLabel, HintLabel, Copy, QR, TsOpenConsole, TsGetTailscale, TsCopyAiBtn, DirectTitle, DirToggle,
-                       DirectSubtitle, DirCopyAiBtn, DirPortPill, DirAddrCombo, NoInterface, DirCopyBtn, DirResetBtn,
-                       DirQrBtn})
+        for (int id : {HostLabel, HintLabel, Copy, QR, TsOpenConsole, TsGetTailscale, TsCopyAiBtn, TsAuthToggle,
+                       TsCodePill, TsRotateBtn, DirectTitle, DirToggle, DirectSubtitle, DirCopyAiBtn, DirPortPill,
+                       DirAddrCombo, NoInterface, DirCopyBtn, DirResetBtn, DirQrBtn})
             drawControl(id);
         rt->PopAxisAlignedClip();
         drawControl(PeersTitle);

@@ -91,6 +91,8 @@ void printHelp() {
         "  tailremote direct on [--port N]    Enable Direct Network (LAN / VPN) listener\n"
         "  tailremote direct off              Disable Direct Network listener\n"
         "  tailremote direct rotate-token     Generate a new Direct Network passcode\n"
+        "  tailremote auth <show|on|off|rotate|set CODE>\n"
+        "                                     Manage Tailscale access code / PIN protection\n"
         "  tailremote display add [--width W] [--height H] [--hidpi]\n"
         "                                     Create or resize the virtual display\n"
         "  tailremote display remove          Remove the virtual display\n"
@@ -188,6 +190,97 @@ std::optional<int> intFlag(const std::string& name, const std::vector<std::strin
         }
     }
     return std::nullopt;
+}
+
+int runAuth(const std::vector<std::string>& args) {
+    const std::string action = args.size() >= 3 ? args[2] : "show";
+    if (action == "show") {
+        if (auto status = fetchStatus()) {
+            auto d = status->root()["direct"];
+            const bool tsAuth = d.boolean("tailscaleAuth", true);
+            const std::string tok = d.str("token");
+            if (tsAuth) {
+                std::fprintf(stdout, "Access:   required%s\n", tok.empty() ? "" : (" (" + tok + ")").c_str());
+            } else {
+                std::fputs("Access:   disabled\n", stdout);
+            }
+            std::fflush(stdout);
+            return 0;
+        }
+        DirectConfig cfg = loadDirectConfig();
+        if (cfg.tailscaleAuth) {
+            std::fprintf(stdout, "Access:   required%s\n", cfg.token.empty() ? "" : (" (" + cfg.token + ")").c_str());
+        } else {
+            std::fputs("Access:   disabled\n", stdout);
+        }
+        std::fflush(stdout);
+        return 0;
+    }
+
+    auto payloadDoc = MutJsonDoc::object();
+    std::optional<bool> setTailscaleAuth;
+    bool rotateToken = false;
+    std::optional<std::string> customToken;
+    if (action == "on") {
+        setTailscaleAuth = true;
+        payloadDoc.root().set("tailscaleAuth", true);
+    } else if (action == "off") {
+        setTailscaleAuth = false;
+        payloadDoc.root().set("tailscaleAuth", false);
+    } else if (action == "rotate") {
+        rotateToken = true;
+        payloadDoc.root().set("rotateToken", true);
+    } else if (action == "set") {
+        if (args.size() < 4) return fail("Usage: tailremote auth set <CODE>");
+        std::string normalized;
+        if (!normalizeCustomAccessToken(args[3], normalized)) {
+            return fail("Access code must be 6 letters or digits (Crockford Base32).");
+        }
+        customToken = normalized;
+        payloadDoc.root().set("token", normalized);
+    } else {
+        return fail("Usage: tailremote auth <show|on|off|rotate|set CODE>");
+    }
+
+    auto res = localApi(L"POST", L"/api/direct", payloadDoc.dump(), 10000);
+    if (res.status == 0) {
+        if (!isHostNotRunningError(res.winHttpError)) {
+            return fail(res.winHttpError == ERROR_WINHTTP_TIMEOUT
+                            ? "Timed out waiting for TailRemote host to update access code settings."
+                            : ("Could not communicate with TailRemote host (WinHTTP error " +
+                               std::to_string(res.winHttpError) + ")."));
+        }
+        DirectConfig cfg = loadDirectConfig();
+        if (setTailscaleAuth) cfg.tailscaleAuth = *setTailscaleAuth;
+        if (customToken) cfg.token = *customToken;
+        if (rotateToken || (!customToken && (cfg.enabled || cfg.tailscaleAuth) && cfg.token.empty())) {
+            std::string tokErr;
+            cfg.token = generateDirectToken(&tokErr);
+            if (cfg.token.empty()) return fail(tokErr.empty() ? "Failed to generate random token" : tokErr);
+        }
+        std::string saveErr;
+        if (!saveDirectConfig(cfg, &saveErr)) {
+            return fail(saveErr.empty() ? "Could not save access code settings." : saveErr);
+        }
+        std::fprintf(stdout, "Access:   %s%s (applies on next `tailremote start`)\n",
+                     cfg.tailscaleAuth ? "required" : "disabled",
+                     (cfg.tailscaleAuth && !cfg.token.empty()) ? (" (" + cfg.token + ")").c_str() : "");
+        std::fflush(stdout);
+        return 0;
+    }
+
+    auto parsed = JsonDoc::parse(res.body);
+    if (res.status != 200 || !parsed.isObject()) {
+        std::string err = parsed.isObject() ? parsed.root().str("error") : "";
+        return fail(err.empty() ? "Could not update access code settings." : err);
+    }
+    const bool tsAuth = parsed.root().boolean("tailscaleAuth", true);
+    const std::string tok = parsed.root().str("token");
+    std::fprintf(stdout, "Access:   %s%s\n",
+                 tsAuth ? "required" : "disabled",
+                 (tsAuth && !tok.empty()) ? (" (" + tok + ")").c_str() : "");
+    std::fflush(stdout);
+    return 0;
 }
 
 int runDirect(const std::vector<std::string>& args) {
@@ -434,7 +527,7 @@ bool isCliCommand(const std::vector<std::string>& args) {
     if (args.size() < 2) return false;
     const auto& cmd = args[1];
     return cmd == "start" || cmd == "stop" || cmd == "url" || cmd == "status" ||
-           cmd == "update" || cmd == "direct" || cmd == "display" || cmd == "wake" ||
+           cmd == "update" || cmd == "direct" || cmd == "auth" || cmd == "display" || cmd == "wake" ||
            cmd == "help" || cmd == "--help" || cmd == "-h";
 }
 
@@ -456,6 +549,7 @@ int runCli(const std::vector<std::string>& args, bool attachConsole) {
     if (cmd == "status") return cli::runStatus();
     if (cmd == "update") return runUpdate();
     if (cmd == "direct") return runDirect(args);
+    if (cmd == "auth") return runAuth(args);
     if (cmd == "display") return runDisplay(args);
     if (cmd == "wake") return runWake(args);
     printHelp();

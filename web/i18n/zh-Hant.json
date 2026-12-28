@@ -27,6 +27,7 @@
   "conn.authPlaceholder": "存取碼",
   "conn.connect": "連線",
   "conn.badToken": "存取權杖不正確。",
+  "conn.rememberDevice": "記住此裝置",
   "conn.switchDirection": "中斷並切換控制",
   "conn.cancel": "取消",
   "conn.reconnect": "重新連線",

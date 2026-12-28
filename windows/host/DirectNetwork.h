@@ -10,6 +10,7 @@ namespace tv {
 struct DirectConfig {
     static constexpr uint16_t kDefaultPort = 7444;
     bool enabled = false;
+    bool tailscaleAuth = false;
     uint16_t port = kDefaultPort;
     std::string token;
 };
@@ -24,6 +25,7 @@ bool isValidDirectPort(int port);
 std::string generateDirectToken(std::string* err = nullptr);
 bool isShortDirectToken(std::string_view token);
 std::string normalizeShortDirectCandidate(std::string_view candidate);
+bool normalizeCustomAccessToken(std::string_view raw, std::string& out);
 bool directTokenMatches(std::string_view candidate, std::string_view expected);
 bool constantTimeEqual(std::string_view a, std::string_view b);
 

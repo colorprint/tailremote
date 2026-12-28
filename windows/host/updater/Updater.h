@@ -7,7 +7,7 @@
 
 namespace tv::updater {
 
-inline constexpr const wchar_t* kManifestUrl = L"https://updates.tailremote.com/latest.json";
+inline constexpr const wchar_t* kManifestUrl = L"https://raw.githubusercontent.com/colorprint/tailremote/main/updates/latest.json";
 
 struct UpdateInfo {
     std::string version;

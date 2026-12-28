@@ -439,5 +439,22 @@ class HTTPContract(unittest.TestCase):
         self.assertEqual(st_json['deviceId'], dev_json.get('deviceId'))
         self.assertEqual(self.request('/api/direct', 'POST', {}, b'{}')[0], 403)
         self.assertEqual(self.post('/api/direct', b'{}')[0], 200)
+    def test_direct_remember_cookie_and_custom_pin(self):
+        p, _ = self.enable()
+        origin = f'http://127.0.0.1:{p}'
+        updated = self.direct(p, tailscaleAuth=True, token='482-910')
+        self.assertTrue(updated['tailscaleAuth'])
+        self.assertEqual(updated['token'], '482910')
+        r_bad = self.post('/api/direct', json.dumps({'token': '12345'}).encode())
+        self.assertEqual(r_bad[0], 400)
+        r_sess = self.post('/api/auth', json.dumps({'token': '482910', 'remember': False}).encode(),
+                           headers={'Origin': origin}, port=p)
+        self.assertEqual(r_sess[0], 200)
+        self.assertIn('tr_direct=482910', r_sess[1]['set-cookie'])
+        self.assertNotIn('Max-Age=', r_sess[1]['set-cookie'])
+        r_rem = self.post('/api/auth', json.dumps({'token': '482910', 'remember': True}).encode(),
+                          headers={'Origin': origin}, port=p)
+        self.assertEqual(r_rem[0], 200)
+        self.assertIn('Max-Age=31536000', r_rem[1]['set-cookie'])
 
 if __name__ == '__main__': unittest.main(verbosity=2)

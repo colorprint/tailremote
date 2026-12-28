@@ -378,31 +378,46 @@ int main() {
         auto emptyDoc = JsonDoc::parse("{}");
         auto unsetNoTS = parseDirectConfig(emptyDoc.root(), false);
         CHECK(unsetNoTS.enabled);
+        CHECK(unsetNoTS.tailscaleAuth);
         CHECK(unsetNoTS.port == DirectConfig::kDefaultPort);
 
         auto unsetWithTS = parseDirectConfig(emptyDoc.root(), true);
         CHECK(!unsetWithTS.enabled);
+        CHECK(unsetWithTS.tailscaleAuth);
         CHECK(unsetWithTS.port == DirectConfig::kDefaultPort);
 
         auto missingBoolDoc = JsonDoc::parse(R"({"directNetwork":{"port":8444}})");
         CHECK(parseDirectConfig(missingBoolDoc.root(), false).enabled);
+        CHECK(parseDirectConfig(missingBoolDoc.root(), false).tailscaleAuth);
         CHECK(!parseDirectConfig(missingBoolDoc.root(), true).enabled);
+        CHECK(parseDirectConfig(missingBoolDoc.root(), true).tailscaleAuth);
 
-        auto explicitFalseDoc = JsonDoc::parse(R"({"directNetwork":{"enabled":false,"port":7444,"token":"A3K9M7"}})");
+        auto explicitFalseDoc = JsonDoc::parse(R"({"directNetwork":{"enabled":false,"tailscaleAuth":false,"port":7444,"token":"A3K9M7"}})");
         auto explicitFalseNoTS = parseDirectConfig(explicitFalseDoc.root(), false);
         CHECK(!explicitFalseNoTS.enabled);
+        CHECK(!explicitFalseNoTS.tailscaleAuth);
         CHECK(explicitFalseNoTS.token == "A3K9M7");
 
         auto partialFalseDoc = JsonDoc::parse(R"({"directNetwork":{"enabled":false}})");
         auto partialFalseNoTS = parseDirectConfig(partialFalseDoc.root(), false);
         CHECK(!partialFalseNoTS.enabled);
+        CHECK(partialFalseNoTS.tailscaleAuth);
         CHECK(partialFalseNoTS.port == DirectConfig::kDefaultPort);
 
-        auto explicitTrueDoc = JsonDoc::parse(R"({"directNetwork":{"enabled":true,"port":8444,"token":"B4M7N9"}})");
+        auto explicitTrueDoc = JsonDoc::parse(R"({"directNetwork":{"enabled":true,"tailscaleAuth":true,"port":8444,"token":"B4M7N9"}})");
         auto explicitTrueWithTS = parseDirectConfig(explicitTrueDoc.root(), true);
         CHECK(explicitTrueWithTS.enabled);
+        CHECK(explicitTrueWithTS.tailscaleAuth);
         CHECK(explicitTrueWithTS.port == 8444);
         CHECK(explicitTrueWithTS.token == "B4M7N9");
+
+        std::string customTok;
+        CHECK(normalizeCustomAccessToken("482910", customTok) && customTok == "482910");
+        CHECK(normalizeCustomAccessToken("482-910", customTok) && customTok == "482910");
+        CHECK(normalizeCustomAccessToken("aok-lm7", customTok) && customTok == "A0K1M7");
+        CHECK(!normalizeCustomAccessToken("12345", customTok));
+        CHECK(!normalizeCustomAccessToken("1234567", customTok));
+        CHECK(!normalizeCustomAccessToken("AB$DEF", customTok));
     }
 
     std::puts("test_direct_network: ALL PASSED");

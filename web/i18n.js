@@ -1,4 +1,4 @@
-export const I18N_VERSION = '6f046e375764';
+export const I18N_VERSION = '80d667133b66';
 
 export const SUPPORTED_LOCALES = [
   'en',
@@ -46,6 +46,7 @@ const EN_DICT = {
   "conn.authPlaceholder": "Access code",
   "conn.connect": "Connect",
   "conn.badToken": "Incorrect passcode.",
+  "conn.rememberDevice": "Remember this device",
   "conn.switchDirection": "Disconnect and switch",
   "conn.cancel": "Cancel",
   "conn.reconnect": "Reconnect",

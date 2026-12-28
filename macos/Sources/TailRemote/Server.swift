@@ -10,6 +10,7 @@ struct HostRequest: Sendable {
     let local: Bool
     let direct: Bool
     let directToken: String?
+    let tailnetToken: String?
     let clientIP: String?
     let hostHeader: String?
     let query: [String: String]
@@ -21,6 +22,7 @@ struct HostRequest: Sendable {
         local: Bool,
         direct: Bool,
         directToken: String?,
+        tailnetToken: String? = nil,
         clientIP: String?,
         hostHeader: String?,
         query: [String: String] = [:]
@@ -31,6 +33,7 @@ struct HostRequest: Sendable {
         self.local = local
         self.direct = direct
         self.directToken = directToken
+        self.tailnetToken = tailnetToken
         self.clientIP = clientIP
         self.hostHeader = hostHeader
         self.query = query
@@ -348,6 +351,15 @@ actor HostHTTPServer {
 
         let clientIP = headers["x-forwarded-for"]?.split(separator: ",").last?
             .trimmingCharacters(in: .whitespaces)
+        if !local && directConfig.tailscaleAuth && !directConfig.token.isEmpty {
+            return await httpResponseTailnetAuth(to: request, origin: origin, peerIP: clientIP ?? "", host: host)
+        }
+        if request.path == "/api/auth" && request.method == "POST" {
+            guard originMatches(headers["origin"], expected: origin) else {
+                return .error("Open this action from TailRemote.", status: 403)
+            }
+            return (try? .json(["ok": true])) ?? .error("Internal error.", status: 500)
+        }
         return await response(to: request, local: local, direct: false, origin: origin, clientIP: clientIP, hostHeader: host)
     }
 
@@ -488,7 +500,7 @@ actor HostHTTPServer {
         return inlined.data(using: .utf8)!
     }
 
-    func response(to request: HTTPRequest, local: Bool, direct: Bool, origin: String, clientIP: String?, hostHeader: String?, inlineStatus: Bool = true) async -> HostResponse {
+    func response(to request: HTTPRequest, local: Bool, direct: Bool, origin: String, clientIP: String?, hostHeader: String?, inlineStatus: Bool = true, tailnetToken: String? = nil) async -> HostResponse {
         if request.path == "/api/files/upload" && request.method == "POST" {
             guard originMatches(request.headers["origin"], expected: origin) else {
                 return .error("Open this action from TailRemote.", status: 403)
@@ -513,6 +525,7 @@ actor HostHTTPServer {
                     local: local,
                     direct: direct,
                     directToken: token,
+                    tailnetToken: tailnetToken,
                     clientIP: clientIP,
                     hostHeader: hostHeader,
                     query: request.query
@@ -541,6 +554,7 @@ actor HostHTTPServer {
                    local: local,
                    direct: direct,
                    directToken: direct ? directConfig.token : nil,
+                   tailnetToken: tailnetToken,
                    clientIP: clientIP,
                    hostHeader: hostHeader
                )),

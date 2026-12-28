@@ -6,6 +6,14 @@
 
 # TailRemote
 
+> **Fork notice (`colorprint/tailremote`):** This minimal fork of upstream [LewisOrton/tailremote](https://github.com/LewisOrton/tailremote) `v2.5.1` adds:
+> - **Tailscale access code / PIN gate enabled by default** (`tailscaleAuth: true`) on `:7443`, reusing the existing 6-character Crockford Base32 code (including 6-digit numeric PINs) and 5-attempts/minute rate limiter.
+> - **“Remember this device” checkbox** on the web auth prompt: checked stores a persistent cookie (`Max-Age=31536000`), unchecked stores a session cookie cleared when the browser closes.
+> - **Instant revocation**: rotating or changing the access code immediately drops active sessions and invalidates remembered cookies.
+> - **GUI & CLI controls** on Windows and macOS: toggle, copy, and rotate directly in the Tailscale card, or run `tailremote auth <show|on|off|rotate|set CODE>`.
+> - **Updater isolation**: automatic update checks point at this fork instead of upstream.
+> - **Builds**: Windows x64 binaries are **unsigned** and macOS arm64 builds are **ad-hoc signed**.
+
 **The fastest remote desktop. 0.5 MB native host (macOS · Windows · Linux) over Tailscale & LAN.**
 
 **[Native Apps: iPad, Android, Desktop & Steam Deck (via Steam) · Join TestFlight →](https://tailremote.com/apps)**

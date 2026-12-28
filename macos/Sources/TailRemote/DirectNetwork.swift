@@ -14,15 +14,17 @@ struct DirectNetworkConfig: Equatable, Sendable {
     }
 
     var enabled: Bool = false
+    var tailscaleAuth: Bool = false
     var port: UInt16 = defaultPort
     var token: String = ""
 
     var dictionary: [String: Any] {
-        ["enabled": enabled, "port": Int(port), "token": token]
+        ["enabled": enabled, "tailscaleAuth": tailscaleAuth, "port": Int(port), "token": token]
     }
 
-    init(enabled: Bool = false, port: UInt16 = defaultPort, token: String = "") {
+    init(enabled: Bool = false, port: UInt16 = defaultPort, token: String = "", tailscaleAuth: Bool = false) {
         self.enabled = enabled
+        self.tailscaleAuth = tailscaleAuth
         self.port = port
         self.token = token
     }
@@ -32,6 +34,7 @@ struct DirectNetworkConfig: Equatable, Sendable {
               let port = JSONObject.int(dict, "port"), (0...65535).contains(port),
               let token = dict["token"] as? String else { return nil }
         self.enabled = enabled
+        self.tailscaleAuth = JSONObject.bool(dict, "tailscaleAuth") ?? true
         self.port = UInt16(port)
         self.token = token
     }
@@ -73,6 +76,11 @@ struct DirectNetworkConfig: Equatable, Sendable {
             out.append(c)
         }
         return String(decoding: out, as: UTF8.self)
+    }
+
+    static func normalizedCustomToken(_ raw: String) -> String? {
+        let normalized = normalizeShortCandidate(raw)
+        return isShortToken(normalized) ? normalized : nil
     }
 
     static func tokenMatches(_ candidate: String, expected: String) -> Bool {
@@ -535,14 +543,14 @@ enum SettingsStore {
                 if decoded.port == 0 { decoded.port = DirectNetworkConfig.defaultPort }
                 return decoded
             }
-            if let enabled = JSONObject.bool(sub, "enabled") {
-                let port = JSONObject.int(sub, "port").flatMap { (1...65535).contains($0) ? UInt16($0) : nil }
-                    ?? DirectNetworkConfig.defaultPort
-                let token = (sub["token"] as? String) ?? ""
-                return DirectNetworkConfig(enabled: enabled, port: port, token: token)
-            }
+            let enabled = JSONObject.bool(sub, "enabled") ?? !tailscaleInstalled()
+            let tailscaleAuth = JSONObject.bool(sub, "tailscaleAuth") ?? true
+            let port = JSONObject.int(sub, "port").flatMap { (1...65535).contains($0) ? UInt16($0) : nil }
+                ?? DirectNetworkConfig.defaultPort
+            let token = (sub["token"] as? String) ?? ""
+            return DirectNetworkConfig(enabled: enabled, port: port, token: token, tailscaleAuth: tailscaleAuth)
         }
-        return DirectNetworkConfig(enabled: !tailscaleInstalled())
+        return DirectNetworkConfig(enabled: !tailscaleInstalled(), tailscaleAuth: true)
     }
 
     static func saveDirectNetwork(_ config: DirectNetworkConfig, to url: URL = defaultURL) throws {

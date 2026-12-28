@@ -476,5 +476,121 @@ final class DirectShortTokenTests: XCTestCase {
         try Data("#!/bin/sh\nexit 0\n".utf8).write(to: fakeBin)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeBin.path)
         XCTAssertTrue(TSAccess.isInstalled(candidates: [missingBin, fakeBin.path]))
+        XCTAssertTrue(unsetNoTS.tailscaleAuth)
+        XCTAssertTrue(unsetWithTS.tailscaleAuth)
+        XCTAssertTrue(partialFalseNoTS.tailscaleAuth)
+        XCTAssertEqual(DirectNetworkConfig.normalizedCustomToken("482-910"), "482910")
+        XCTAssertEqual(DirectNetworkConfig.normalizedCustomToken("aok lm7"), "A0K1M7")
+        XCTAssertNil(DirectNetworkConfig.normalizedCustomToken("12345"))
+        XCTAssertNil(DirectNetworkConfig.normalizedCustomToken("1234567"))
+    }
+
+    func testTailscaleAccessCodeGateAndRememberCookie() async throws {
+        let webRoot = root.appendingPathComponent("ts-web")
+        try FileManager.default.createDirectory(at: webRoot, withIntermediateDirectories: true)
+        try Data("<!doctype html><script></script>".utf8).write(to: webRoot.appendingPathComponent("index.html"))
+
+        let tsServer = HostHTTPServer(
+            webRoot: webRoot,
+            port: 0,
+            handler: { req in
+                try .json(["ok": true, "path": req.path, "tailnetToken": req.tailnetToken ?? ""])
+            },
+            createUpload: { _, _, _, _, _, _ in throw PlatformError("unused", status: 500) },
+            downloadLookup: { _ in nil },
+            tailscaleProxyVerifier: { _, _, _ in true }
+        )
+        let tsTask = Task { try await tsServer.run() }
+        defer {
+            Task { await tsServer.stop() }
+            tsTask.cancel()
+        }
+        try await tsServer.waitUntilListening()
+        let boundPort = await tsServer.listeningPort
+        let port = try XCTUnwrap(boundPort)
+        await tsServer.setRemoteURL(URL(string: "https://mac.ts.net:7443")!)
+        try await tsServer.configureDirect(DirectNetworkConfig(enabled: false, port: 7444, token: "482910", tailscaleAuth: true))
+
+        func tsReq(_ path: String, method: String = "GET", headers: [String: String] = [:], body: Data = Data()) throws -> WireResponse {
+            let client = try TCPClient(host: "127.0.0.1", port: port)
+            var lines = ["\(method) \(path) HTTP/1.1", "Host: mac.ts.net:7443", "X-Forwarded-For: 100.64.0.99", "Connection: close"]
+            for (k, v) in headers { lines.append("\(k): \(v)") }
+            if !body.isEmpty { lines.append("Content-Length: \(body.count)") }
+            try client.write(lines.joined(separator: "\r\n") + "\r\n\r\n")
+            if !body.isEmpty { try client.write(body) }
+            return try client.response()
+        }
+
+        // Unauthenticated API blocked; device/control-state exempt; index does not inline status
+        XCTAssertEqual(try tsReq("/api/status").status, 401)
+        XCTAssertEqual(try tsReq("/api/peers").status, 401)
+        XCTAssertEqual(try tsReq("/api/device").status, 200)
+        XCTAssertEqual(try tsReq("/api/control-state").status, 200)
+        XCTAssertEqual(try tsReq("/api/control-state", method: "POST", headers: ["Origin": "https://mac.ts.net:7443"], body: Data("{}".utf8)).status, 200)
+        let unauthIndex = try tsReq("/")
+        XCTAssertEqual(unauthIndex.status, 200)
+        XCTAssertFalse(String(decoding: unauthIndex.body, as: UTF8.self).contains("__trInitialStatus"))
+
+        // remember=true emits Secure + Max-Age=31536000
+        let authRemember = try tsReq(
+            "/api/auth",
+            method: "POST",
+            headers: ["Origin": "https://mac.ts.net:7443"],
+            body: Data("{\"token\":\"482-910\",\"remember\":true}".utf8)
+        )
+        XCTAssertEqual(authRemember.status, 200)
+        let remCookie = authRemember.headers["set-cookie"] ?? ""
+        XCTAssertTrue(remCookie.contains("tr_tailnet=482910"))
+        XCTAssertTrue(remCookie.contains("Secure"))
+        XCTAssertTrue(remCookie.contains("Max-Age=31536000"))
+
+        // remember=false emits Secure without Max-Age
+        let authSession = try tsReq(
+            "/api/auth",
+            method: "POST",
+            headers: ["Origin": "https://mac.ts.net:7443"],
+            body: Data("{\"token\":\"482910\",\"remember\":false}".utf8)
+        )
+        XCTAssertEqual(authSession.status, 200)
+        let sessCookie = authSession.headers["set-cookie"] ?? ""
+        XCTAssertTrue(sessCookie.contains("tr_tailnet=482910"))
+        XCTAssertTrue(sessCookie.contains("Secure"))
+        XCTAssertFalse(sessCookie.contains("Max-Age="))
+
+        // Valid cookie grants access and inlines status on GET /
+        let authedStatus = try tsReq("/api/status", headers: ["Cookie": "tr_tailnet=482910"])
+        XCTAssertEqual(authedStatus.status, 200)
+        XCTAssertEqual(authedStatus.json["tailnetToken"] as? String, "482910")
+        let authedIndex = try tsReq("/", headers: ["Cookie": "tr_tailnet=482910"])
+        XCTAssertEqual(authedIndex.status, 200)
+        XCTAssertTrue(String(decoding: authedIndex.body, as: UTF8.self).contains("__trInitialStatus"))
+
+        // Rotation immediately invalidates old cookie with 401 + Max-Age=0 + Secure
+        try await tsServer.configureDirect(DirectNetworkConfig(enabled: false, port: 7444, token: "912345", tailscaleAuth: true))
+        let stale = try tsReq("/api/status", headers: ["Cookie": "tr_tailnet=482910"])
+        XCTAssertEqual(stale.status, 401)
+        let staleSC = stale.headers["set-cookie"] ?? ""
+        XCTAssertTrue(staleSC.contains("Max-Age=0"))
+        XCTAssertTrue(staleSC.contains("Secure"))
+
+        // 5 failed attempts trigger 429 with Retry-After
+        await tsServer.clearAllAuthFailures()
+        for i in 0..<5 {
+            let bad = try tsReq(
+                "/api/auth",
+                method: "POST",
+                headers: ["Origin": "https://mac.ts.net:7443"],
+                body: Data("{\"token\":\"00000\(i)\"}".utf8)
+            )
+            XCTAssertEqual(bad.status, 401)
+        }
+        let limited = try tsReq(
+            "/api/auth",
+            method: "POST",
+            headers: ["Origin": "https://mac.ts.net:7443"],
+            body: Data("{\"token\":\"912345\"}".utf8)
+        )
+        XCTAssertEqual(limited.status, 429)
+        XCTAssertNotNil(limited.headers["retry-after"])
     }
 }

@@ -108,7 +108,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
     } localKeyCleanup{persistLocalKey, state.localKey, localKeyOverride};
     state.web = std::move(web);
     state.directCfg = test ? DirectConfig{} : loadDirectConfig();
-    if (!test && state.directCfg.enabled && state.directCfg.token.empty()) {
+    if (!test && (state.directCfg.enabled || state.directCfg.tailscaleAuth) && state.directCfg.token.empty()) {
         state.directCfg.token = generateDirectToken();
         if (!state.directCfg.token.empty()) saveDirectConfig(state.directCfg);
     }
@@ -320,12 +320,17 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         };
         if (!next.enabled) {
             if (persist && !saveDirectConfig(next, applyErr)) return false;
+            bool wasEnabled = (directServer != nullptr);
+            {
+                std::lock_guard lock(mutex);
+                wasEnabled = wasEnabled || directCfg.enabled;
+            }
             if (directServer) directServer->stop();
             if (directThread.joinable()) directThread.join();
             directServer.reset();
             boundDirectPort = 0;
             directBindPending.store(false, std::memory_order_release);
-            directFirewallSynced = syncDirectFirewall(0);
+            directFirewallSynced = (wasEnabled || !directFirewallSynced) ? syncDirectFirewall(0) : true;
             {
                 std::lock_guard lock(mutex);
                 directCfg = next;
@@ -449,6 +454,8 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
             DirectConfig next = prev;
             if (body["enabled"].isBool())
                 next.enabled = body.boolean("enabled");
+            if (body["tailscaleAuth"].isBool())
+                next.tailscaleAuth = body.boolean("tailscaleAuth");
             if (auto pv = body["port"]; !pv.isNull()) {
                 if (!pv.isInt())
                     return replyError(res, "Direct port must be between 1024 and 65535 (excluding 7443 and 17581).", 400);
@@ -457,19 +464,31 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
                     return replyError(res, "Direct port must be between 1024 and 65535 (excluding 7443 and 17581).", 400);
                 next.port = static_cast<uint16_t>(p);
             }
-            if (body.boolean("rotateToken", false) || (next.enabled && next.token.empty())) {
+            bool customTokenSet = false;
+            if (auto tv = body["token"]; !tv.isNull()) {
+                if (!tv.isString())
+                    return replyError(res, "Access code must be 6 letters or digits.", 400);
+                std::string normalized;
+                if (!normalizeCustomAccessToken(tv.str(), normalized))
+                    return replyError(res, "Access code must be 6 letters or digits.", 400);
+                next.token = std::move(normalized);
+                customTokenSet = true;
+            }
+            if (body.boolean("rotateToken", false) || (!customTokenSet && (next.enabled || next.tailscaleAuth) && next.token.empty())) {
                 std::string tokErr;
                 next.token = generateDirectToken(&tokErr);
                 if (next.token.empty()) return replyError(res, tokErr.empty() ? "Failed to generate random token" : tokErr, 500);
             }
-            const bool revokeDirect = (!next.enabled && prev.enabled) || (next.token != prev.token);
+            const bool tokenChanged = next.token != prev.token;
+            const bool revokeDirect = (!next.enabled && prev.enabled) || tokenChanged;
+            const bool revokeTailnet = (next.tailscaleAuth && !prev.tailscaleAuth) || (next.tailscaleAuth && tokenChanged);
             std::string applyErr;
             bool applied = false;
             const bool ok = applyDirectConfigLocked(next, !test, &applyErr, &applied);
-            if (applied && revokeDirect) {
+            if (applied && (revokeDirect || revokeTailnet)) {
                 std::lock_guard lock(mutex);
                 for (auto it = sessions.begin(); it != sessions.end(); ) {
-                    if (it->second.direct) {
+                    if ((it->second.direct && revokeDirect) || (!it->second.direct && revokeTailnet)) {
                         revoked.push_back(std::move(it->second.session));
                         it = sessions.erase(it);
                     } else {

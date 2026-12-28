@@ -168,13 +168,16 @@ bool isTailscaleUnexpectedError() {
 
 float desiredCardHeight() {
     if (shareTab == ShareTab::Tailscale) {
-        if (!model.url.empty())
-            return 120.0f;
-        if (isTailscaleNotInstalled()) {
+        float baseH = 72.0f;
+        if (!model.url.empty()) {
+            baseH = 120.0f;
+        } else if (isTailscaleNotInstalled()) {
             TsLinkLayout l = computeTsLinkLayout();
-            return l.wrapped ? std::max(90.0f, float(l.linkYOffset + l.linkH + 16)) : 72.0f;
+            baseH = l.wrapped ? std::max(90.0f, float(l.linkYOffset + l.linkH + 16)) : 72.0f;
+        } else if (isTailscaleHttpsRequired() || isTailscaleUnexpectedError()) {
+            baseH = 114.0f;
         }
-        return (isTailscaleHttpsRequired() || isTailscaleUnexpectedError()) ? 114.0f : 72.0f;
+        return model.reachable ? (baseH + 44.0f) : baseH;
     }
     if (model.directEnabled)
         return model.directError.empty() ? 182.0f : 224.0f;
@@ -304,6 +307,11 @@ void layout() {
         } else {
             putScrollable(TsGetTailscale, 0, 0, 0, 0);
         }
+        const int tsRowY = cardTop + int(std::round(desiredCardHeight())) - 36;
+        int tsAuthW = std::clamp(int(std::ceil(measureTextWidth(controls[TsAuthToggle].text, fmtRegular.Get()) / scaleF)) + 23, 88, 220);
+        putScrollable(TsAuthToggle, 36, tsRowY, tsAuthW, 28);
+        putScrollable(TsRotateBtn, width - 36 - 30, tsRowY, 30, 28);
+        putScrollable(TsCodePill, width - 36 - 30 - 6 - 92, tsRowY, 92, 28);
     }
 
     // Direct Network inline card controls (top-right toggle pinned at cardTop + 22)
@@ -347,7 +355,7 @@ void layout() {
     put(RemoteUnlock, unlockX, height - 35, unlockW, 24);
     put(Login, loginX, height - 35, loginW, 24);
 
-    for (int id : {RemoteUnlock, DirPortPill, DirResetBtn, FooterVersion}) {
+    for (int id : {RemoteUnlock, TsAuthToggle, TsCodePill, TsRotateBtn, DirPortPill, DirResetBtn, FooterVersion}) {
         TOOLINFOW tool{sizeof tool};
         tool.hwnd = window;
         tool.uId = id;
@@ -377,6 +385,9 @@ struct RenderCache {
     bool dirActive = false;
     bool directError = false;
     bool directEnabled = false;
+    bool reachable = false;
+    bool tailscaleAuth = true;
+    bool tsCodeCopied = false;
     bool errHint = false;
     bool httpsReq = false;
     bool tsNotInstalled = false;
@@ -429,7 +440,11 @@ void render(bool forceLayout) {
         set(RemoteUnlock, T(tv::i18n::Key::RemoteUnlockLabel));
         set(Login, T(tv::i18n::Key::LaunchAtLoginLabel));
         set(NoInterface, T(tv::i18n::Key::DirectStatusNoInterface));
+        set(TsAuthToggle, T(tv::i18n::Key::TsAuthLabel));
         updateTooltipText(RemoteUnlock, T(tv::i18n::Key::RemoteUnlockTooltip));
+        updateTooltipText(TsAuthToggle, T(tv::i18n::Key::TsAuthTooltip));
+        updateTooltipText(TsCodePill, T(tv::i18n::Key::TsCodeCopyTooltip));
+        updateTooltipText(TsRotateBtn, T(tv::i18n::Key::TsRotateTooltip));
         updateTooltipText(DirPortPill, T(tv::i18n::Key::DirectPortTooltip));
         updateTooltipText(DirResetBtn, T(tv::i18n::Key::DirectRotateTooltip));
         needLayout = true;
@@ -506,6 +521,31 @@ void render(bool forceLayout) {
     enableIfChanged(TsGetTailscale, showTs && tsNotInstalled);
     showIfChanged(TsCopyAiBtn, showTs && tsUnexpected);
     enableIfChanged(TsCopyAiBtn, showTs && tsUnexpected);
+    auto formatAccessCode = [](const std::wstring &tok) -> std::wstring {
+        if (tok.size() == 6) return tok.substr(0, 3) + L" " + tok.substr(3, 3);
+        return tok;
+    };
+    set(TsCodePill, tsCodeCopied ? T(tv::i18n::Key::BtnCopied) : formatAccessCode(model.accessToken));
+    const bool showTsAuthRow = showTs && model.reachable;
+    const bool showTsCode = showTsAuthRow && model.tailscaleAuth && !model.accessToken.empty();
+    showIfChanged(TsAuthToggle, showTsAuthRow);
+    enableIfChanged(TsAuthToggle, showTsAuthRow);
+    showIfChanged(TsCodePill, showTsCode);
+    enableIfChanged(TsCodePill, showTsCode);
+    showIfChanged(TsRotateBtn, showTsCode);
+    enableIfChanged(TsRotateBtn, showTsCode);
+    if (model.reachable != c.reachable) {
+        c.reachable = model.reachable;
+        needLayout = true;
+    }
+    if (model.tailscaleAuth != c.tailscaleAuth) {
+        c.tailscaleAuth = model.tailscaleAuth;
+        invalidateControl(TsAuthToggle);
+    }
+    if (tsCodeCopied != c.tsCodeCopied) {
+        c.tsCodeCopied = tsCodeCopied;
+        invalidateControl(TsCodePill);
+    }
 
     const bool showDirect = (shareTab == ShareTab::Direct);
     const bool showExpanded = showDirect && model.directEnabled;

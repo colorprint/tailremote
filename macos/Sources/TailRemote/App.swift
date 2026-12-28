@@ -178,14 +178,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self else { return }
             do {
                 try await self.server.waitUntilListening()
-                if self.host.directConfig.enabled {
-                    self.host.updateDirect(enabled: true) { [weak self] result in
+                if self.host.directConfig.enabled || self.host.directConfig.tailscaleAuth {
+                    self.host.updateDirect(enabled: self.host.directConfig.enabled) { [weak self] result in
                         if case .failure(let error) = result {
                             NSLog("TailRemote Direct Network: %@", error.localizedDescription)
                         } else {
                             self?.mainWindow?.model.refreshLocal()
                         }
                     }
+                } else {
+                    try? await self.server.configureDirect(self.host.directConfig)
                 }
                 Task { [weak self] in
                     guard let self else { return }

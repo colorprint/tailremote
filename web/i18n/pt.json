@@ -27,6 +27,7 @@
   "conn.authPlaceholder": "Código de acesso",
   "conn.connect": "Conectar",
   "conn.badToken": "Token de acesso incorreto.",
+  "conn.rememberDevice": "Lembrar este dispositivo",
   "conn.switchDirection": "Desconectar e alternar",
   "conn.cancel": "Cancelar",
   "conn.reconnect": "Reconectar",

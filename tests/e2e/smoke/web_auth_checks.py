@@ -15,6 +15,7 @@ class AuthSmokeHTTPHandler(SmokeHTTPHandler):
     auth_active = False
     auth_accepted = False
     auth_requests = []
+    auth_remember = []
     auth_gate = threading.Event()
     auth_seen = threading.Event()
 
@@ -29,6 +30,7 @@ class AuthSmokeHTTPHandler(SmokeHTTPHandler):
             body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
             token = body['token']
             self.auth_requests.append(token)
+            self.auth_remember.append(body.get('remember'))
             self.auth_seen.set()
             self.auth_gate.wait(10)
             type(self).auth_accepted = token in ('ABCDEF', 'abcdef0123456789' * 4)
@@ -85,7 +87,7 @@ def run_auth_checks(ws_url, url, handler):
             !document.querySelector('.alertIcon').checkVisibility() &&
             getComputedStyle(card).borderColor === 'rgba(255, 255, 255, 0.16)' &&
             form.querySelector('.authCode').getAttribute('aria-labelledby') === title.id &&
-            [...form.querySelectorAll('input')].every(c => c.getAttribute('aria-describedby') === 'connectionTitle authError');
+            [...form.querySelectorAll('.authCode input')].every(c => c.getAttribute('aria-describedby') === 'connectionTitle authError');
         })()"""), 'Access code title, badge, card, or accessible label'
 
     def screen(name, width=1280, height=800):
@@ -144,8 +146,22 @@ def run_auth_checks(ws_url, url, handler):
         js("document.getElementById('authForm').requestSubmit(); document.getElementById('authForm').requestSubmit()")
         assert handler.auth_seen.wait(5), 'Missing auth request'
         assert handler.auth_requests == ['ABCDEF'], handler.auth_requests
+        assert handler.auth_remember[-1] is True, handler.auth_remember
         handler.auth_gate.set()
         wait("document.getElementById('authForm').hidden")
+        open_auth()
+        assert js("document.getElementById('authRemember').checked === true")
+        js("document.getElementById('authRemember').click()")
+        assert js("document.getElementById('authRemember').checked === false")
+        before_rem = len(handler.auth_requests)
+        paste('xxxxxx')
+        wait("document.getElementById('authError').hidden && document.getElementById('authForm').classList.contains('invalid')")
+        assert handler.auth_remember[-1] is False, handler.auth_remember
+        assert js("document.getElementById('authRemember').checked === false")
+        paste('ABCDEF')
+        wait("document.getElementById('authForm').hidden")
+        assert handler.auth_requests[before_rem:] == ['XXXXXX', 'ABCDEF'], handler.auth_requests[before_rem:]
+        assert handler.auth_remember[-1] is False, handler.auth_remember
         for text in ('abc-def', 'abc def', 'abcdef0123456789' * 4):
             open_auth()
             before = len(handler.auth_requests)

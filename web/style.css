@@ -298,6 +298,23 @@ body.view-mode {
 .authForm.invalid .authCode input { border-color: #f87171; }
 .authForm.invalid .authCode input:focus { box-shadow: 0 0 0 3px #f8717126; }
 .authForm.invalid .authCode { animation: authShake 0.28s ease; }
+.authRemember {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: 13px;
+  color: #a1a1aa;
+  cursor: pointer;
+  user-select: none;
+}
+.authRemember input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: #3b82f6;
+  cursor: pointer;
+}
 @keyframes authShake {
   25%, 75% { transform: translateX(-4px); }
   50% { transform: translateX(4px); }
