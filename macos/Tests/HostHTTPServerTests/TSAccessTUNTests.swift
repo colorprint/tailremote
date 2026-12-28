@@ -205,6 +205,8 @@ final class TSAccessTUNTests: XCTestCase {
                 discovering: false,
                 discoveryError: tunError,
                 copied: false,
+                tailscaleAuth: false,
+                codeCopied: false,
                 directEnabled: directEnabled,
                 directPort: 7444,
                 directToken: directEnabled ? "tok123" : "",
