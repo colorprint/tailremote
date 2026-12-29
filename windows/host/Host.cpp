@@ -108,7 +108,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
     } localKeyCleanup{persistLocalKey, state.localKey, localKeyOverride};
     state.web = std::move(web);
     state.directCfg = test ? DirectConfig{} : loadDirectConfig();
-    if (!test && (state.directCfg.enabled || state.directCfg.tailscaleAuth) && state.directCfg.token.empty()) {
+    if (!test && (state.directCfg.enabled || state.directCfg.tailscaleAuth) && !isShortDirectToken(state.directCfg.token)) {
         state.directCfg.token = generateDirectToken();
         if (!state.directCfg.token.empty()) saveDirectConfig(state.directCfg);
     }
@@ -474,7 +474,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
                 next.token = std::move(normalized);
                 customTokenSet = true;
             }
-            if (body.boolean("rotateToken", false) || (!customTokenSet && (next.enabled || next.tailscaleAuth) && next.token.empty())) {
+            if (body.boolean("rotateToken", false) || (!customTokenSet && (next.enabled || next.tailscaleAuth) && !isShortDirectToken(next.token))) {
                 std::string tokErr;
                 next.token = generateDirectToken(&tokErr);
                 if (next.token.empty()) return replyError(res, tokErr.empty() ? "Failed to generate random token" : tokErr, 500);

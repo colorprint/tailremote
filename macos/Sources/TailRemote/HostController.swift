@@ -109,7 +109,7 @@ final class HostController {
             }
             next.token = normalized
         }
-        if rotateToken || (customToken == nil && (next.enabled || next.tailscaleAuth) && next.token.isEmpty) {
+        if rotateToken || (customToken == nil && (next.enabled || next.tailscaleAuth) && !DirectNetworkConfig.isShortToken(next.token)) {
             next.token = DirectNetworkConfig.generateToken()
         }
         return next

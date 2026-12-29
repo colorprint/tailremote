@@ -53,7 +53,7 @@ jobs:
             RAW=$(sed -n 's/.*set(TAILREMOTE_VERSION "\([^"]*\)").*/\1/p' windows/CMakeLists.txt | head -n1)
             RAW="${RAW:-2.5.1}"
           fi
-          NUMERIC=$(echo "${RAW#v}" | sed -n 's/^\([0-9]\+\.[0-9]\+\.[0-9]\+\).*/\1/p')
+          NUMERIC=$(echo "${RAW#v}" | sed -n 's/^\([0-9]\+\.[0-9]\+\.[0-9]\+\(\.[0-9]\+\)\?\).*/\1/p')
           NUMERIC="${NUMERIC:-2.5.1}"
           TAG="${GITHUB_REF_NAME}"
           if [[ "${GITHUB_REF_TYPE}" != "tag" ]]; then
@@ -222,17 +222,22 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: main
+          fetch-depth: 0
+
       - if: ${{ needs.build-windows.result == 'success' }}
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: windows-x64-unsigned
-          path: release-artifacts
+          path: ${{ runner.temp }}/release-artifacts
 
       - if: ${{ needs.build-macos.result == 'success' }}
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: macos-arm64-adhoc
-          path: release-artifacts
+          path: ${{ runner.temp }}/release-artifacts
 
       - name: Generate SHA-256 checksums and publish GitHub Release
         env:
@@ -242,7 +247,7 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          cd release-artifacts
+          cd "$RUNNER_TEMP/release-artifacts"
           HAS_RELEASE=0
           if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
             HAS_RELEASE=1
@@ -259,9 +264,93 @@ jobs:
             sha256sum TailRemote-*
           } | sort -k2,2 > SHA256SUMS.txt
           ls -la
-          NOTES="Minimal fork of TailRemote v${VERSION} adding a Tailscale access code / PIN gate (enabled by default), per-device 'Remember this device' option, instant session revocation on rotation/change, and GUI + CLI controls (tailremote auth ...).\n\nWindows builds are unsigned; macOS builds are ad-hoc signed."
+          NOTES="Minimal fork of TailRemote v${VERSION} adding a Tailscale access code / PIN gate (enabled by default), auto-migration of legacy 32-char tokens to 6-char codes, per-device 'Remember this device' option, instant session revocation on rotation/change, GUI + CLI controls (tailremote auth ...), and fork auto-updates via updates/latest.json.\n\nWindows builds are unsigned; macOS builds are ad-hoc signed."
           if [[ "$HAS_RELEASE" == "1" ]]; then
             gh release upload "$TAG" --repo "$REPO" --clobber *
           else
             gh release create "$TAG" --repo "$REPO" --title "TailRemote Fork ${TAG}" --notes "$(printf '%b' "$NOTES")" *
+          fi
+
+      - name: Update updates/latest.json on main
+        env:
+          TAG: ${{ needs.meta.outputs.tag }}
+          VERSION: ${{ needs.meta.outputs.version }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import datetime, hashlib, json, os, re
+
+          repo = os.environ["REPO"]
+          tag = os.environ["TAG"]
+          version = os.environ["VERSION"]
+          art_dir = os.path.join(os.environ["RUNNER_TEMP"], "release-artifacts")
+          manifest_path = os.path.join("updates", "latest.json")
+
+          def semver_key(v: str):
+              m = re.match(r"^v?(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?", (v or "").strip())
+              return tuple(int(x) if x is not None else 0 for x in m.groups()) if m else (0, 0, 0, 0)
+
+          def sha256_file(path: str) -> str:
+              h = hashlib.sha256()
+              with open(path, "rb") as f:
+                  for chunk in iter(lambda: f.read(65536), b""):
+                      h.update(chunk)
+              return h.hexdigest()
+
+          data = {}
+          if os.path.isfile(manifest_path):
+              with open(manifest_path, "r", encoding="utf-8") as f:
+                  data = json.load(f)
+
+          platforms = data.get("platforms") if isinstance(data.get("platforms"), dict) else {}
+          mapping = [
+              ("windows-x64-setup", f"TailRemote-{version}-windows-x64-setup.exe"),
+              ("windows-x64", f"TailRemote-{version}-windows-x64.zip"),
+              ("macos-arm64", f"TailRemote-{version}-macos-arm64.zip"),
+          ]
+          updated_any = False
+          for key, fname in mapping:
+              full = os.path.join(art_dir, fname)
+              if os.path.isfile(full):
+                  platforms[key] = {
+                      "version": version,
+                      "urls": [f"https://github.com/{repo}/releases/download/{tag}/{fname}"],
+                      "sha256": sha256_file(full),
+                  }
+                  updated_any = True
+
+          if not updated_any:
+              raise SystemExit("No updatable release artifacts found in release-artifacts")
+
+          best_ver = max(
+              (entry.get("version", "") for entry in platforms.values() if isinstance(entry, dict)),
+              key=semver_key,
+              default=version,
+          )
+          if semver_key(best_ver) == (0, 0, 0, 0):
+              best_ver = version
+
+          manifest = {
+              "version": best_ver,
+              "pubDate": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d"),
+              "notes": (
+                  f"TailRemote fork {tag}: Tailscale access code gate (6-char code, auto-migrated from legacy tokens), "
+                  "Remember this device, instant revocation, GUI + CLI controls (tailremote auth ...)."
+              ),
+              "platforms": platforms,
+          }
+          os.makedirs(os.path.dirname(manifest_path), exist_ok=True)
+          with open(manifest_path, "w", encoding="utf-8", newline="\n") as f:
+              json.dump(manifest, f, indent=2)
+              f.write("\n")
+          print(f"Wrote {manifest_path}: version={best_ver}, platforms={sorted(platforms.keys())}")
+          PY
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add updates/latest.json
+          if ! git diff --cached --quiet; then
+            git commit -m "Update updates/latest.json for ${TAG} [skip ci]"
+            git pull --rebase origin main
+            git push origin HEAD:main
           fi

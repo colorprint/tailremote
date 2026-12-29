@@ -253,7 +253,7 @@ int runAuth(const std::vector<std::string>& args) {
         DirectConfig cfg = loadDirectConfig();
         if (setTailscaleAuth) cfg.tailscaleAuth = *setTailscaleAuth;
         if (customToken) cfg.token = *customToken;
-        if (rotateToken || (!customToken && (cfg.enabled || cfg.tailscaleAuth) && cfg.token.empty())) {
+        if (rotateToken || (!customToken && (cfg.enabled || cfg.tailscaleAuth) && !isShortDirectToken(cfg.token))) {
             std::string tokErr;
             cfg.token = generateDirectToken(&tokErr);
             if (cfg.token.empty()) return fail(tokErr.empty() ? "Failed to generate random token" : tokErr);
@@ -324,7 +324,7 @@ int runDirect(const std::vector<std::string>& args) {
                 return fail("Direct port must be between 1024 and 65535 (excluding 7443 and 17581).");
             cfg.port = static_cast<uint16_t>(*setPort);
         }
-        if (rotateToken || (cfg.enabled && cfg.token.empty())) {
+        if (rotateToken || (cfg.enabled && !isShortDirectToken(cfg.token))) {
             std::string tokErr;
             cfg.token = generateDirectToken(&tokErr);
             if (cfg.token.empty()) return fail(tokErr.empty() ? "Failed to generate random token" : tokErr);

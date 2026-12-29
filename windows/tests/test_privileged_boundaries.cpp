@@ -254,6 +254,12 @@ int main() {
         CHECK(!updater::isExecutablePayloadPath(L"C:\\stage\\Web\\index.html"));
         CHECK(!updater::isExecutablePayloadPath(L"C:\\stage\\README.txt"));
         CHECK(!updater::isExecutablePayloadPath(L"C:\\stage\\LICENSE"));
+
+        CHECK(updater::isNewerVersion("2.5.1.1", "2.5.1"));
+        CHECK(updater::isNewerVersion("2.5.1.2", "2.5.1.1"));
+        CHECK(!updater::isNewerVersion("2.5.1.1", "2.5.1.1"));
+        CHECK(!updater::isNewerVersion("2.5.1", "2.5.1.1"));
+        CHECK(updater::isNewerVersion("2.5.2", "2.5.1.9"));
     }
 
     // 2. VDD manifest URL & SHA-256 pinning

@@ -52,7 +52,7 @@ if (!(Test-Path -LiteralPath $exePath)) {
     throw "Release binaries not found in $out"
 }
 $expectedVer=($Version -replace '^[vV]','')
-if ($expectedVer -match '^(\d+\.\d+\.\d+)') {
+if ($expectedVer -match '^(\d+\.\d+\.\d+(?:\.\d+)?)') {
     $numericVer=$Matches[1]
     $actualVer=(Get-Item -LiteralPath $exePath).VersionInfo.FileVersion
     if (-not $actualVer -or ($actualVer -ne $numericVer -and -not $actualVer.StartsWith("$numericVer."))) {

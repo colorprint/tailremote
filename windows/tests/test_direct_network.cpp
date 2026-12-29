@@ -418,6 +418,8 @@ int main() {
         CHECK(!normalizeCustomAccessToken("12345", customTok));
         CHECK(!normalizeCustomAccessToken("1234567", customTok));
         CHECK(!normalizeCustomAccessToken("AB$DEF", customTok));
+        CHECK(!isShortDirectToken("b14fa7bb9f7497b2075e40d6db9f88ff"));
+        CHECK(isShortDirectToken(generateDirectToken()));
     }
 
     std::puts("test_direct_network: ALL PASSED");

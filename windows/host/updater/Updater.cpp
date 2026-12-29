@@ -54,7 +54,7 @@ bool pathsEquivalent(const std::wstring& a, const std::wstring& b) {
 namespace {
 
 struct SemVer {
-    int major = 0, minor = 0, patch = 0;
+    int major = 0, minor = 0, patch = 0, tweak = 0;
     std::string prerelease;
     bool valid = false;
 };
@@ -69,12 +69,13 @@ SemVer parseSemVer(std::string s) {
         v.prerelease = s.substr(dash + 1);
         s.erase(dash);
     }
-    int a = 0, b = 0, c = 0;
-    int count = std::sscanf(s.c_str(), "%d.%d.%d", &a, &b, &c);
+    int a = 0, b = 0, c = 0, d = 0;
+    int count = std::sscanf(s.c_str(), "%d.%d.%d.%d", &a, &b, &c, &d);
     if (count < 2) return v;
     v.major = a;
     v.minor = b;
     v.patch = (count >= 3) ? c : 0;
+    v.tweak = (count >= 4) ? d : 0;
     v.valid = true;
     return v;
 }
@@ -117,7 +118,10 @@ std::string currentVersion() {
                     int major = HIWORD(fi->dwFileVersionMS);
                     int minor = LOWORD(fi->dwFileVersionMS);
                     int patch = HIWORD(fi->dwFileVersionLS);
-                    return std::to_string(major) + "." + std::to_string(minor) + "." + std::to_string(patch);
+                    int tweak = LOWORD(fi->dwFileVersionLS);
+                    std::string ver = std::to_string(major) + "." + std::to_string(minor) + "." + std::to_string(patch);
+                    if (tweak > 0) ver += "." + std::to_string(tweak);
+                    return ver;
                 }
             }
         }
@@ -132,6 +136,7 @@ bool isNewerVersion(const std::string& remote, const std::string& current) {
     if (r.major != c.major) return r.major > c.major;
     if (r.minor != c.minor) return r.minor > c.minor;
     if (r.patch != c.patch) return r.patch > c.patch;
+    if (r.tweak != c.tweak) return r.tweak > c.tweak;
     // Stable release > prerelease for same numeric version
     if (r.prerelease.empty() != c.prerelease.empty()) return r.prerelease.empty();
     return r.prerelease > c.prerelease;

@@ -340,7 +340,7 @@ enum TailRemoteCLI {
             var cfg = SettingsStore.loadDirectNetwork()
             if let setTailscaleAuth { cfg.tailscaleAuth = setTailscaleAuth }
             if let customToken { cfg.token = customToken }
-            if rotateToken || (customToken == nil && (cfg.enabled || cfg.tailscaleAuth) && cfg.token.isEmpty) {
+            if rotateToken || (customToken == nil && (cfg.enabled || cfg.tailscaleAuth) && !DirectNetworkConfig.isShortToken(cfg.token)) {
                 cfg.token = DirectNetworkConfig.generateToken()
             }
             do {
@@ -404,7 +404,7 @@ enum TailRemoteCLI {
                 }
                 cfg.port = UInt16(port)
             }
-            if rotateToken || (cfg.enabled && cfg.token.isEmpty) {
+            if rotateToken || (cfg.enabled && !DirectNetworkConfig.isShortToken(cfg.token)) {
                 cfg.token = DirectNetworkConfig.generateToken()
             }
             do {
