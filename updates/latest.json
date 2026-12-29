@@ -1,0 +1,21 @@
+{
+  "version": "2.5.1.1",
+  "pubDate": "2026-12-29",
+  "notes": "TailRemote fork v2.5.1.1: Tailscale access code gate (6-char code, auto-migrated from legacy tokens), Remember this device, instant revocation, GUI + CLI controls (tailremote auth ...).",
+  "platforms": {
+    "windows-x64-setup": {
+      "version": "2.5.1.1",
+      "urls": [
+        "https://github.com/colorprint/tailremote/releases/download/v2.5.1.1/TailRemote-2.5.1.1-windows-x64-setup.exe"
+      ],
+      "sha256": "b8df7ef99d7d953fcb97574310821155583821e22fdbfcf28f408b18bbed5276"
+    },
+    "windows-x64": {
+      "version": "2.5.1.1",
+      "urls": [
+        "https://github.com/colorprint/tailremote/releases/download/v2.5.1.1/TailRemote-2.5.1.1-windows-x64.zip"
+      ],
+      "sha256": "0ff7e3065cd9dbc091f3bc3eb4ffdd0c65700d9e7e795135a059b14381d2015a"
+    }
+  }
+}
