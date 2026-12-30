@@ -139,4 +139,10 @@ ApplyResult downloadAndApplyUpdate(const UpdateInfo& info,
 // Entry point for `TailRemote.exe --apply-update <sourceDir> <targetDir> <relaunchPanel> <panelPid>`.
 int runApplyUpdate(const std::vector<std::wstring>& args);
 
+// Returns true if the current process runs as LocalSystem or in Session 0.
+bool isRunningAsSystem();
+
+// Launches TailRemote tray/panel under the active interactive user's token and environment.
+bool launchUiInActiveUserSession(const std::wstring& app, const std::wstring& workingDir, bool openPanel);
+
 } // namespace tv::updater

@@ -181,6 +181,36 @@ DirectConfig loadDirectConfig() {
     return parseDirectConfig(doc.root(), isTailscaleInstalled());
 }
 
+bool ensureStartupDirectToken(DirectConfig& cfg, std::string* err) {
+    if ((!cfg.enabled && !cfg.tailscaleAuth) || isShortDirectToken(cfg.token)) {
+        return true;
+    }
+    const std::string generated = generateDirectToken(err);
+    if (generated.empty()) return false;
+    const bool tsInstalled = isTailscaleInstalled();
+    DirectConfig resolved = cfg;
+    const bool saved = settings::update([&](MutJsonVal root) {
+        DirectConfig disk = parseDirectConfig(root.view(), tsInstalled);
+        if ((disk.enabled || disk.tailscaleAuth) && isShortDirectToken(disk.token)) {
+            resolved = disk;
+            return;
+        }
+        disk.token = generated;
+        auto sub = root.addObj("directNetwork");
+        sub.set("enabled", disk.enabled)
+           .set("tailscaleAuth", disk.tailscaleAuth)
+           .set("port", disk.port)
+           .set("token", disk.token);
+        resolved = disk;
+    }, err);
+    if (saved) {
+        cfg = std::move(resolved);
+    } else {
+        cfg.token = generated;
+    }
+    return saved;
+}
+
 bool saveDirectConfig(const DirectConfig& cfg, std::string* err) {
     return settings::update([&](MutJsonVal root) {
         auto sub = root.addObj("directNetwork");

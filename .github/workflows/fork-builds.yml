@@ -335,9 +335,8 @@ jobs:
               "version": best_ver,
               "pubDate": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d"),
               "notes": (
-                  f"TailRemote fork {tag}: Tailscale access code gate (6-char code), access code popover with custom PIN "
-                  "and warning confirmation before changing/rotating code, Remember this device, instant revocation, "
-                  "GUI + CLI controls (tailremote auth ...)."
+                  f"TailRemote fork {tag}: fix portable auto-update relaunching UI as LocalSystem (preserves user browser profile & remembered PINs), "
+                  "harden settings.json against concurrent read/write races, access code popover with custom PIN and warning confirmation."
               ),
               "platforms": platforms,
           }

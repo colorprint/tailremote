@@ -347,16 +347,33 @@ std::wstring resolveSettingsPath() {
     return knownFolderPath(FOLDERID_ProgramData, nullptr);
 }
 
-std::string readFileBytes(const std::wstring& path) {
+std::string readFileBytes(const std::wstring& path, bool* readFailed = nullptr) {
+    if (readFailed) *readFailed = false;
     if (path.empty()) return {};
-    HANDLE f = CreateFileW(path.c_str(), GENERIC_READ,
-                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-    if (f == INVALID_HANDLE_VALUE) return {};
+    HANDLE f = INVALID_HANDLE_VALUE;
+    DWORD lastErr = ERROR_SUCCESS;
+    for (int attempt = 0; attempt < 10; ++attempt) {
+        f = CreateFileW(path.c_str(), GENERIC_READ,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+        if (f != INVALID_HANDLE_VALUE) break;
+        lastErr = GetLastError();
+        if (lastErr != ERROR_SHARING_VIOLATION && lastErr != ERROR_ACCESS_DENIED && lastErr != ERROR_LOCK_VIOLATION) {
+            break;
+        }
+        Sleep(15);
+    }
+    if (f == INVALID_HANDLE_VALUE) {
+        if (readFailed && lastErr != ERROR_FILE_NOT_FOUND && lastErr != ERROR_PATH_NOT_FOUND) {
+            *readFailed = true;
+        }
+        return {};
+    }
     struct HandleGuard { HANDLE h; ~HandleGuard() { CloseHandle(h); } } guard{f};
     BY_HANDLE_FILE_INFORMATION info{};
     if (!GetFileInformationByHandle(f, &info) ||
         (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0) {
+        if (readFailed) *readFailed = true;
         return {};
     }
     LARGE_INTEGER sz{};
@@ -368,8 +385,8 @@ std::string readFileBytes(const std::wstring& path) {
             DWORD got = 0;
             DWORD want = static_cast<DWORD>(std::min<size_t>(out.size() - done, 1024u * 1024u));
             if (!ReadFile(f, out.data() + done, want, &got, nullptr) || got == 0) {
-                out.resize(done);
-                break;
+                if (readFailed) *readFailed = true;
+                return {};
             }
             done += got;
         }
@@ -447,7 +464,8 @@ JsonDoc read() {
     return JsonDoc::parse("{}");
 }
 
-bool writeAtomicNoReparse(const std::wstring& path, std::string_view payload, const char* label, std::string* err) {
+bool writeAtomicNoReparse(const std::wstring& path, std::string_view payload, const char* label, std::string* err,
+                          SECURITY_ATTRIBUTES* sa = nullptr) {
     std::wstring tmp;
     HANDLE f = INVALID_HANDLE_VALUE;
     static std::atomic<uint64_t> tmpSeq{0};
@@ -459,7 +477,7 @@ bool writeAtomicNoReparse(const std::wstring& path, std::string_view payload, co
             tmp.c_str(),
             GENERIC_WRITE,
             0,
-            nullptr,
+            sa,
             CREATE_NEW,
             FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
             nullptr);
@@ -505,7 +523,19 @@ bool writeAtomicNoReparse(const std::wstring& path, std::string_view payload, co
         if (err) *err = std::string("Invalid ") + label + " path";
         return false;
     }
-    if (!MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+    bool replaced = false;
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        if (MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            replaced = true;
+            break;
+        }
+        const DWORD mvErr = GetLastError();
+        if (mvErr != ERROR_SHARING_VIOLATION && mvErr != ERROR_ACCESS_DENIED && mvErr != ERROR_LOCK_VIOLATION) {
+            break;
+        }
+        Sleep(15);
+    }
+    if (!replaced) {
         fs::removePath(tmp);
         if (err) *err = std::string("Could not replace ") + label;
         return false;
@@ -529,11 +559,39 @@ bool update(const std::function<void(MutJsonVal)>& mutate, std::string* err) {
         if (err) *err = "Could not secure settings directory";
         return false;
     }
-    auto doc = MutJsonDoc::parseObjectOrEmpty(readSettingsBytes(path));
+    std::string existing;
+    if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        bool readFailed = false;
+        existing = readFileBytes(path, &readFailed);
+        if (readFailed) {
+            if (err) *err = "Could not read existing settings file";
+            return false;
+        }
+        if (!existing.empty() && !JsonDoc::parse(existing).isObject()) {
+            if (err) *err = "Existing settings file is invalid JSON";
+            return false;
+        }
+    } else {
+        existing = readFileBytes(legacyUserSettingsPath());
+    }
+    auto doc = MutJsonDoc::parseObjectOrEmpty(existing);
     mutate(doc.root());
     std::string payload = doc.dump(true);
     payload.push_back('\n');
-    if (!writeAtomicNoReparse(path, payload, "settings file", err)) {
+
+    PSECURITY_DESCRIPTOR fileSd = nullptr;
+    SECURITY_ATTRIBUTES fileSa{};
+    SECURITY_ATTRIBUTES* saPtr = nullptr;
+    const std::wstring fileSddl = buildPrivateSddl(false);
+    if (ConvertStringSecurityDescriptorToSecurityDescriptorW(fileSddl.c_str(), SDDL_REVISION_1, &fileSd, nullptr) && fileSd) {
+        fileSa.nLength = sizeof(fileSa);
+        fileSa.lpSecurityDescriptor = fileSd;
+        fileSa.bInheritHandle = FALSE;
+        saPtr = &fileSa;
+    }
+    struct SdGuard { PSECURITY_DESCRIPTOR p; ~SdGuard() { if (p) LocalFree(p); } } sdGuard{fileSd};
+
+    if (!writeAtomicNoReparse(path, payload, "settings file", err, saPtr)) {
         return false;
     }
     if (!securePathHandle(path, false)) {

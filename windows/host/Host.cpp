@@ -109,8 +109,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
     state.web = std::move(web);
     state.directCfg = test ? DirectConfig{} : loadDirectConfig();
     if (!test && (state.directCfg.enabled || state.directCfg.tailscaleAuth) && !isShortDirectToken(state.directCfg.token)) {
-        state.directCfg.token = generateDirectToken();
-        if (!state.directCfg.token.empty()) saveDirectConfig(state.directCfg);
+        ensureStartupDirectToken(state.directCfg);
     }
     state.restorePending = state.physicalModes;
 

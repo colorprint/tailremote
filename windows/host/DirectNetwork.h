@@ -31,6 +31,7 @@ bool constantTimeEqual(std::string_view a, std::string_view b);
 
 DirectConfig parseDirectConfig(JsonVal root, bool tailscaleInstalled);
 DirectConfig loadDirectConfig();
+bool ensureStartupDirectToken(DirectConfig& cfg, std::string* err = nullptr);
 bool saveDirectConfig(const DirectConfig& cfg, std::string* err = nullptr);
 
 bool isExcludedDirectIPv4(std::string_view ip);

@@ -257,9 +257,11 @@ int main() {
 
         CHECK(updater::isNewerVersion("2.5.1.1", "2.5.1"));
         CHECK(updater::isNewerVersion("2.5.1.2", "2.5.1.1"));
+        CHECK(updater::isNewerVersion("2.5.1.3", "2.5.1.2"));
         CHECK(!updater::isNewerVersion("2.5.1.1", "2.5.1.1"));
         CHECK(!updater::isNewerVersion("2.5.1", "2.5.1.1"));
         CHECK(updater::isNewerVersion("2.5.2", "2.5.1.9"));
+        CHECK(!updater::isRunningAsSystem());
     }
 
     // 2. VDD manifest URL & SHA-256 pinning

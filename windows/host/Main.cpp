@@ -444,6 +444,15 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int show) {
             }
             if (wargc >= 2 && std::wstring_view(wargv[1]) == L"--panel") {
                 LocalFree(wargv);
+                if (tv::updater::isRunningAsSystem()) {
+                    wchar_t selfBuf[MAX_PATH]{};
+                    DWORD n = GetModuleFileNameW(nullptr, selfBuf, MAX_PATH);
+                    if (n > 0 && n < MAX_PATH) {
+                        std::wstring selfPath(selfBuf, n);
+                        tv::updater::launchUiInActiveUserSession(selfPath, tv::fs::parentPath(selfPath), true);
+                    }
+                    return 0;
+                }
                 return tv::runPanel(instance, args ? args : L"", show);
             }
             if (wargc >= 2 && std::wstring_view(wargv[1]) == L"--apply-update") {

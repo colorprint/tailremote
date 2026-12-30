@@ -12,6 +12,8 @@
 #include <wintrust.h>
 #include <shellapi.h>
 #include <tlhelp32.h>
+#include <userenv.h>
+#include <wtsapi32.h>
 #include <algorithm>
 #include <cwchar>
 
@@ -201,6 +203,43 @@ void startTailRemoteService() {
         CloseServiceHandle(svc);
     }
     CloseServiceHandle(scm);
+}
+
+std::wstring quoteWin32Arg(const std::wstring& arg) {
+    std::wstring out = L"\"";
+    for (size_t i = 0; i < arg.size(); ++i) {
+        size_t bs = 0;
+        while (i < arg.size() && arg[i] == L'\\') {
+            ++bs;
+            ++i;
+        }
+        if (i == arg.size()) {
+            out.append(bs * 2, L'\\');
+            break;
+        } else if (arg[i] == L'"') {
+            out.append(bs * 2 + 1, L'\\');
+            out.push_back(L'"');
+        } else {
+            out.append(bs, L'\\');
+            out.push_back(arg[i]);
+        }
+    }
+    out.push_back(L'"');
+    return out;
+}
+
+void enableProcessPrivilege(const wchar_t* name) {
+    HANDLE tok = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &tok)) return;
+    LUID luid{};
+    if (LookupPrivilegeValueW(nullptr, name, &luid)) {
+        TOKEN_PRIVILEGES tp{};
+        tp.PrivilegeCount = 1;
+        tp.Privileges[0].Luid = luid;
+        tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+        AdjustTokenPrivileges(tok, FALSE, &tp, sizeof(tp), nullptr, nullptr);
+    }
+    CloseHandle(tok);
 }
 
 bool copyDirectoryWithRetry(const std::wstring& src, const std::wstring& dst, bool hardenForService) {
@@ -644,14 +683,14 @@ int runApplyUpdate(const std::vector<std::wstring>& args) {
 
     if (serviceWasRunning) {
         startTailRemoteService();
-        if (relaunchPanel) {
-            auto hostExe = fs::join(targetDir, L"TailRemote.exe");
-            if (fs::exists(hostExe))
-                ShellExecuteW(nullptr, L"open", hostExe.c_str(), L"--panel", targetDir.c_str(), SW_SHOWNORMAL);
-        }
-    } else {
-        auto hostExe = fs::join(targetDir, L"TailRemote.exe");
-        if (fs::exists(hostExe)) {
+    }
+    auto hostExe = fs::join(targetDir, L"TailRemote.exe");
+    if (fs::exists(hostExe)) {
+        if (isRunningAsSystem()) {
+            // Launch tray/panel under the active interactive user token so browser
+            // windows opened from the panel use the user's profile and cookies.
+            launchUiInActiveUserSession(hostExe, targetDir, relaunchPanel);
+        } else {
             ShellExecuteW(nullptr, L"open", hostExe.c_str(), relaunchPanel ? nullptr : L"--tray",
                           targetDir.c_str(), SW_SHOWNORMAL);
         }
@@ -665,6 +704,54 @@ int runApplyUpdate(const std::vector<std::wstring>& args) {
         fs::removeAll(sourceDir);
 
     return ok ? 0 : 1;
+}
+
+bool isRunningAsSystem() {
+    SID_IDENTIFIER_AUTHORITY ntAuth = SECURITY_NT_AUTHORITY;
+    PSID sysSid = nullptr;
+    if (!AllocateAndInitializeSid(&ntAuth, 1, SECURITY_LOCAL_SYSTEM_RID, 0, 0, 0, 0, 0, 0, 0, &sysSid))
+        return false;
+    BOOL isMember = FALSE;
+    CheckTokenMembership(nullptr, sysSid, &isMember);
+    FreeSid(sysSid);
+    if (isMember != FALSE) return true;
+    DWORD sessionId = 0;
+    return ProcessIdToSessionId(GetCurrentProcessId(), &sessionId) && sessionId == 0;
+}
+
+bool launchUiInActiveUserSession(const std::wstring& app, const std::wstring& workingDir, bool openPanel) {
+    enableProcessPrivilege(SE_TCB_NAME);
+    enableProcessPrivilege(SE_ASSIGNPRIMARYTOKEN_NAME);
+    enableProcessPrivilege(SE_INCREASE_QUOTA_NAME);
+
+    DWORD sessionId = WTSGetActiveConsoleSessionId();
+    if (sessionId == 0xFFFFFFFF) return false;
+    HANDLE userToken = nullptr;
+    if (!WTSQueryUserToken(sessionId, &userToken)) return false;
+
+    LPVOID envBlock = nullptr;
+    const BOOL hasEnv = CreateEnvironmentBlock(&envBlock, userToken, FALSE);
+
+    std::wstring cmd = quoteWin32Arg(app);
+    if (!openPanel) cmd += L" --tray";
+    wchar_t desktop[] = L"winsta0\\default";
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.lpDesktop = desktop;
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_SHOWNORMAL;
+    PROCESS_INFORMATION pi{};
+    const DWORD flags = hasEnv ? CREATE_UNICODE_ENVIRONMENT : 0;
+    const BOOL ok = CreateProcessAsUserW(
+        userToken, app.c_str(), cmd.data(), nullptr, nullptr, FALSE,
+        flags, hasEnv ? envBlock : nullptr, workingDir.c_str(), &si, &pi);
+    if (ok) {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+    if (hasEnv && envBlock) DestroyEnvironmentBlock(envBlock);
+    CloseHandle(userToken);
+    return ok != FALSE;
 }
 
 } // namespace tv::updater
