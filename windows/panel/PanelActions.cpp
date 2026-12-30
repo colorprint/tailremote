@@ -571,9 +571,7 @@ void activate(int id) {
         return;
     }
     case TsRotateBtn: {
-        auto doc = tv::MutJsonDoc::object();
-        doc.root().set("rotateToken", true);
-        sendDirectAction(doc.dump());
+        openCodePopover(TsRotateBtn);
         return;
     }
     case TabTailscale:
@@ -584,6 +582,8 @@ void activate(int id) {
             saveShareTab(shareTab);
             if (portWindow)
                 DestroyWindow(portWindow);
+            if (codeWindow)
+                DestroyWindow(codeWindow);
             render();
         }
         return;
@@ -616,9 +616,7 @@ void activate(int id) {
         return;
     }
     case DirResetBtn: {
-        auto doc = tv::MutJsonDoc::object();
-        doc.root().set("rotateToken", true);
-        sendDirectAction(doc.dump());
+        openCodePopover(DirResetBtn);
         return;
     }
     case Login: {

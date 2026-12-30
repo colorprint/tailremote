@@ -264,7 +264,7 @@ jobs:
             sha256sum TailRemote-*
           } | sort -k2,2 > SHA256SUMS.txt
           ls -la
-          NOTES="Minimal fork of TailRemote v${VERSION} adding a Tailscale access code / PIN gate (enabled by default), auto-migration of legacy 32-char tokens to 6-char codes, per-device 'Remember this device' option, instant session revocation on rotation/change, GUI + CLI controls (tailremote auth ...), and fork auto-updates via updates/latest.json.\n\nWindows builds are unsigned; macOS builds are ad-hoc signed."
+          NOTES="Minimal fork of TailRemote v${VERSION} adding a Tailscale access code / PIN gate (enabled by default), auto-migration of legacy 32-char tokens to 6-char codes, per-device 'Remember this device' option, access code popover with custom PIN and warning confirmation dialog, instant session revocation, GUI + CLI controls (tailremote auth ...), and fork auto-updates via updates/latest.json.\n\nWindows builds are unsigned; macOS builds are ad-hoc signed."
           if [[ "$HAS_RELEASE" == "1" ]]; then
             gh release upload "$TAG" --repo "$REPO" --clobber *
           else
@@ -335,8 +335,9 @@ jobs:
               "version": best_ver,
               "pubDate": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d"),
               "notes": (
-                  f"TailRemote fork {tag}: Tailscale access code gate (6-char code, auto-migrated from legacy tokens), "
-                  "Remember this device, instant revocation, GUI + CLI controls (tailremote auth ...)."
+                  f"TailRemote fork {tag}: Tailscale access code gate (6-char code), access code popover with custom PIN "
+                  "and warning confirmation before changing/rotating code, Remember this device, instant revocation, "
+                  "GUI + CLI controls (tailremote auth ...)."
               ),
               "platforms": platforms,
           }

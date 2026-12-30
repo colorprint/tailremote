@@ -495,6 +495,15 @@ final class HubViewModel {
         rotateDirectToken()
     }
 
+    func setAccessCode(_ code: String) {
+        host.updateDirect(customToken: code) { [weak self] result in
+            if case .failure(let error) = result {
+                NSLog("TailRemote access code: %@", error.localizedDescription)
+            }
+            self?.refreshLocal()
+        }
+    }
+
     func setDirectEnabled(_ enabled: Bool) {
         directEnabled = enabled
         desiredDirectEnabled = enabled

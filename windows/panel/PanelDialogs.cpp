@@ -1,4 +1,5 @@
 #include "PanelState.h"
+#include "DirectNetwork.h"
 #include <cwchar>
 #include <thread>
 
@@ -203,6 +204,8 @@ LRESULT CALLBACK portProc(HWND w, UINT msg, WPARAM a, LPARAM b) {
 }
 
 void openPortPopover() {
+    if (dialogs.codeWindow)
+        DestroyWindow(dialogs.codeWindow);
     if (dialogs.portWindow) {
         DestroyWindow(dialogs.portWindow);
         return;
@@ -219,6 +222,301 @@ void openPortPopover() {
     if (y + h > mi.rcWork.bottom - 6)
         y = std::max<int>(mi.rcWork.top + 6, pr.top - h - px(6));
     dialogs.portWindow = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, portClass, L"", WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN,
+                                         x, y, w, h, mainWindow, nullptr, GetModuleHandleW(nullptr), nullptr);
+}
+
+// --- Access Code Popover & Confirmation ---
+
+namespace {
+
+void drawCodePopoverButton(const DRAWITEMSTRUCT &d) {
+    if (d.CtlID == CodeApply) {
+        drawPrimaryPopoverButton(d);
+        return;
+    }
+    ensureD2D();
+    if (!theme.d2dRT) return;
+    RECT r = d.rcItem;
+    int bw = std::max(1L, r.right - r.left), bh = std::max(1L, r.bottom - r.top);
+    HDC mem = CreateCompatibleDC(d.hDC);
+    HBITMAP bmp = CreateCompatibleBitmap(d.hDC, bw, bh);
+    auto oldBmp = SelectObject(mem, bmp);
+    RECT lr{0, 0, bw, bh};
+
+    theme.d2dRT->BindDC(mem, &lr);
+    theme.d2dRT->BeginDraw();
+    theme.d2dRT->SetTransform(D2D1::Matrix3x2F::Identity());
+    theme.d2dRT->Clear(d2dColor(theme.card));
+
+    bool hot = (d.hwndItem == hotButton);
+    bool pressed = (d.itemState & ODS_SELECTED) != 0;
+    bool enabled = !(d.itemState & ODS_DISABLED);
+    COLORREF fill = !enabled ? theme.bg : pressed ? theme.tint : hot ? theme.btnHover : theme.bg;
+    COLORREF edge = !enabled ? theme.line : hot ? theme.muted : theme.line;
+    COLORREF fg = !enabled ? theme.muted : theme.ink;
+    fillRoundRect(0.0f, 0.0f, float(bw), float(bh), pxf(8.0f), fill, edge, 1.0f, 1.0f);
+    drawText(getText(d.hwndItem), theme.fmtSemiBold.Get(), pxf(8.0f), 0.0f, float(bw) - pxf(16.0f), float(bh), fg,
+             DWRITE_TEXT_ALIGNMENT_CENTER);
+    theme.d2dRT->EndDraw();
+
+    BitBlt(d.hDC, r.left, r.top, bw, bh, mem, 0, 0, SRCCOPY);
+    if ((d.itemState & ODS_FOCUS) && !(d.itemState & ODS_NOFOCUSRECT)) {
+        RECT focus = r;
+        InflateRect(&focus, -px(4), -px(4));
+        DrawFocusRect(d.hDC, &focus);
+    }
+    SelectObject(mem, oldBmp);
+    DeleteObject(bmp);
+    DeleteDC(mem);
+}
+
+void paintCodePopover(HWND w) {
+    ensureD2D();
+    PAINTSTRUCT ps{};
+    HDC dc = BeginPaint(w, &ps);
+    RECT cr{};
+    GetClientRect(w, &cr);
+    int cw = std::max(1L, cr.right), ch = std::max(1L, cr.bottom);
+    HDC mem = CreateCompatibleDC(dc);
+    HBITMAP bmp = CreateCompatibleBitmap(dc, cw, ch);
+    auto oldBmp = SelectObject(mem, bmp);
+
+    if (theme.d2dRT) {
+        RECT lr{0, 0, cw, ch};
+        theme.d2dRT->BindDC(mem, &lr);
+        theme.d2dRT->BeginDraw();
+        theme.d2dRT->SetTransform(D2D1::Matrix3x2F::Identity());
+        theme.d2dRT->Clear(d2dColor(theme.card));
+
+        float pad = pxf(14.0f);
+        drawText(T(tv::i18n::Key::TsCodePopoverTitle), theme.fmtSemiBold.Get(), pad, pxf(12.0f),
+                 float(cw) - pad * 2.0f, pxf(18.0f), theme.ink);
+
+        // Rounded frame behind codeEdit
+        fillRoundRect(pad, pxf(36.0f), pxf(136.0f), pxf(28.0f), pxf(7.0f), theme.bg,
+                      dialogs.codeHintError ? RGB(224, 68, 62) : theme.line, 1.0f, 1.0f);
+
+        std::wstring hint = dialogs.codeHintText.empty() ? T(tv::i18n::Key::TsCodePopoverHint) : dialogs.codeHintText;
+        if (theme.dwFactory && theme.fmtSmall) {
+            ComPtr<IDWriteTextLayout> layout;
+            if (SUCCEEDED(theme.dwFactory->CreateTextLayout(hint.c_str(), UINT32(hint.size()), theme.fmtSmall.Get(),
+                                                            float(cw) - pad * 2.0f, pxf(32.0f), &layout))) {
+                layout->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+                auto br = makeBrush(dialogs.codeHintError ? RGB(224, 68, 62) : theme.muted);
+                theme.d2dRT->DrawTextLayout(D2D1::Point2F(pad, pxf(70.0f)), layout.Get(), br.Get(),
+                                            D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            }
+        }
+
+        auto divBr = makeBrush(theme.dividerLine);
+        theme.d2dRT->DrawLine(D2D1::Point2F(pad, pxf(107.0f)), D2D1::Point2F(float(cw) - pad, pxf(107.0f)),
+                              divBr.Get(), 1.0f);
+
+        theme.d2dRT->EndDraw();
+    }
+
+    BitBlt(dc, 0, 0, cw, ch, mem, 0, 0, SRCCOPY);
+    SelectObject(mem, oldBmp);
+    DeleteObject(bmp);
+    DeleteDC(mem);
+    EndPaint(w, &ps);
+}
+
+void layoutCodeControls(HWND w, int s) {
+    auto dpx = [s](int n) { return MulDiv(n, s * theme.textScale, 9600); };
+    HFONT nextMono = CreateFontW(-dpx(13), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                                 OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_NATURAL_QUALITY, DEFAULT_PITCH,
+                                 L"Consolas");
+    if (nextMono) {
+        if (dialogs.codeEdit) SendMessageW(dialogs.codeEdit, WM_SETFONT, (WPARAM)nextMono, TRUE);
+        if (dialogs.codeMonoFont) DeleteObject(dialogs.codeMonoFont);
+        dialogs.codeMonoFont = nextMono;
+    }
+    auto mv = [&](HWND h, int x, int y, int cw, int ch) {
+        if (h) MoveWindow(h, dpx(x), dpx(y), dpx(cw), dpx(ch), TRUE);
+    };
+    mv(dialogs.codeEdit, 21, 41, 122, 18);
+    mv(dialogs.codeApplyBtn, 158, 36, 90, 28);
+    mv(dialogs.codeGenerateBtn, 14, 116, 234, 28);
+    InvalidateRect(w, nullptr, TRUE);
+}
+
+} // namespace
+
+void applyCodeFromPopover() {
+    if (!dialogs.codeWindow)
+        return;
+    std::string raw = utf8(getText(dialogs.codeEdit));
+    std::string normalized;
+    if (!tv::normalizeCustomAccessToken(raw, normalized)) {
+        dialogs.codeHintText = T(tv::i18n::Key::TsCodeInvalid);
+        dialogs.codeHintError = true;
+        InvalidateRect(dialogs.codeWindow, nullptr, FALSE);
+        return;
+    }
+    if (normalized == utf8(model.accessToken)) {
+        DestroyWindow(dialogs.codeWindow);
+        return;
+    }
+    DestroyWindow(dialogs.codeWindow);
+    auto payload = std::make_unique<std::string>(std::move(normalized));
+    if (mainWindow && IsWindow(mainWindow) &&
+        PostMessageW(mainWindow, confirmCodeChangeMsg, 1, reinterpret_cast<LPARAM>(payload.get()))) {
+        payload.release();
+    }
+}
+
+void requestGenerateCodeFromPopover() {
+    if (dialogs.codeWindow)
+        DestroyWindow(dialogs.codeWindow);
+    if (mainWindow && IsWindow(mainWindow))
+        PostMessageW(mainWindow, confirmCodeChangeMsg, 0, 0);
+}
+
+void confirmAccessCodeChange(std::optional<std::string> customToken) {
+    if (dialogs.codeConfirmOpen || !mainWindow || !IsWindow(mainWindow))
+        return;
+    dialogs.codeConfirmOpen = true;
+
+    const std::wstring appTitle = T(tv::i18n::Key::AppTitle);
+    const std::wstring instruction = T(tv::i18n::Key::TsCodeConfirmTitle);
+    std::wstring content;
+    std::wstring confirmLabel;
+    if (customToken) {
+        std::wstring formatted = tv::i18n::toWide(*customToken);
+        if (formatted.size() == 6)
+            formatted = formatted.substr(0, 3) + L" " + formatted.substr(3);
+        content = tv::i18n::format(T(tv::i18n::Key::TsCodeConfirmCustomBodyFmt), L"{code}", formatted);
+        confirmLabel = T(tv::i18n::Key::TsCodeConfirmChangeBtn);
+    } else {
+        content = T(tv::i18n::Key::TsCodeConfirmRotateBody);
+        confirmLabel = T(tv::i18n::Key::TsCodeConfirmGenerateBtn);
+    }
+    const std::wstring cancelLabel = T(tv::i18n::Key::TsCodeConfirmCancelBtn);
+
+    constexpr int kBtnConfirm = 1001;
+    TASKDIALOG_BUTTON buttons[2] = {
+        {kBtnConfirm, confirmLabel.c_str()},
+        {IDCANCEL, cancelLabel.c_str()},
+    };
+    TASKDIALOGCONFIG cfg{};
+    cfg.cbSize = sizeof(cfg);
+    cfg.hwndParent = mainWindow;
+    cfg.hInstance = GetModuleHandleW(nullptr);
+    cfg.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
+    cfg.pszWindowTitle = appTitle.c_str();
+    cfg.pszMainIcon = TD_WARNING_ICON;
+    cfg.pszMainInstruction = instruction.c_str();
+    cfg.pszContent = content.c_str();
+    cfg.cButtons = 2;
+    cfg.pButtons = buttons;
+    cfg.nDefaultButton = IDCANCEL;
+
+    int pressed = 0;
+    const HRESULT hr = TaskDialogIndirect(&cfg, &pressed, nullptr, nullptr);
+    dialogs.codeConfirmOpen = false;
+    if (SUCCEEDED(hr) && pressed == kBtnConfirm && mainWindow && IsWindow(mainWindow)) {
+        auto doc = tv::MutJsonDoc::object();
+        if (customToken)
+            doc.root().set("token", *customToken);
+        else
+            doc.root().set("rotateToken", true);
+        sendDirectAction(doc.dump());
+    }
+}
+
+LRESULT CALLBACK codeProc(HWND w, UINT msg, WPARAM a, LPARAM b) {
+    switch (msg) {
+    case WM_CREATE: {
+        applyPopoverDwmStyle(w);
+        dialogs.codeEdit = CreateWindowExW(0, L"EDIT", model.accessToken.c_str(),
+                                           WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_UPPERCASE | ES_AUTOHSCROLL,
+                                           0, 0, 1, 1, w, (HMENU)(INT_PTR)CodeEdit, GetModuleHandleW(nullptr), nullptr);
+        dialogs.codeApplyBtn = CreateWindowExW(0, L"BUTTON", T(tv::i18n::Key::DirectApplyBtn).c_str(),
+                                               WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, 0, 0, 1, 1, w,
+                                               (HMENU)(INT_PTR)CodeApply, GetModuleHandleW(nullptr), nullptr);
+        dialogs.codeGenerateBtn = CreateWindowExW(0, L"BUTTON", T(tv::i18n::Key::TsCodeGenerateBtn).c_str(),
+                                                  WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, 0, 0, 1, 1, w,
+                                                  (HMENU)(INT_PTR)CodeGenerate, GetModuleHandleW(nullptr), nullptr);
+        SetWindowSubclass(dialogs.codeApplyBtn, hoverProc, 1, 0);
+        SetWindowSubclass(dialogs.codeGenerateBtn, hoverProc, 1, 0);
+        layoutCodeControls(w, GetDpiForWindow(w));
+        SendMessageW(dialogs.codeEdit, EM_SETLIMITTEXT, 16, 0);
+        SendMessageW(dialogs.codeEdit, EM_SETSEL, 0, -1);
+        SetFocus(dialogs.codeEdit);
+        return 0;
+    }
+    case WM_DPICHANGED: {
+        auto r = reinterpret_cast<const RECT *>(b);
+        SetWindowPos(w, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER);
+        layoutCodeControls(w, HIWORD(a));
+        return 0;
+    }
+    case WM_CTLCOLOREDIT: {
+        SetBkColor((HDC)a, theme.bg);
+        SetTextColor((HDC)a, theme.ink);
+        return (LRESULT)theme.surfaceBrush;
+    }
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT:
+        paintCodePopover(w);
+        return 0;
+    case WM_DRAWITEM:
+        drawCodePopoverButton(*(DRAWITEMSTRUCT *)b);
+        return TRUE;
+    case WM_ACTIVATE:
+        if (LOWORD(a) == WA_INACTIVE) {
+            DestroyWindow(w);
+            return 0;
+        }
+        break;
+    case WM_COMMAND:
+        if (LOWORD(a) == CodeEdit && HIWORD(a) == EN_CHANGE && dialogs.codeHintError) {
+            dialogs.codeHintError = false;
+            dialogs.codeHintText.clear();
+            InvalidateRect(w, nullptr, FALSE);
+            return 0;
+        }
+        if (LOWORD(a) == CodeApply && HIWORD(a) == BN_CLICKED) {
+            applyCodeFromPopover();
+            return 0;
+        }
+        if (LOWORD(a) == CodeGenerate && HIWORD(a) == BN_CLICKED) {
+            requestGenerateCodeFromPopover();
+            return 0;
+        }
+        break;
+    case WM_DESTROY:
+        if (dialogs.codeMonoFont) { DeleteObject(dialogs.codeMonoFont); dialogs.codeMonoFont = nullptr; }
+        dialogs.codeEdit = nullptr;
+        dialogs.codeApplyBtn = nullptr;
+        dialogs.codeGenerateBtn = nullptr;
+        dialogs.codeWindow = nullptr;
+        return 0;
+    }
+    return DefWindowProcW(w, msg, a, b);
+}
+
+void openCodePopover(int anchorId) {
+    if (dialogs.portWindow)
+        DestroyWindow(dialogs.portWindow);
+    if (dialogs.codeWindow) {
+        DestroyWindow(dialogs.codeWindow);
+        return;
+    }
+    dialogs.codeHintText.clear();
+    dialogs.codeHintError = false;
+    RECT pr = controlScreenRect(anchorId);
+    MONITORINFO mi{sizeof mi};
+    GetMonitorInfoW(MonitorFromWindow(mainWindow, MONITOR_DEFAULTTONEAREST), &mi);
+    int w = px(262), h = px(156);
+    int x = (anchorId == TsRotateBtn || anchorId == TsCodePill) ? (pr.right - w) : pr.left;
+    x = std::clamp<int>(x, mi.rcWork.left + 6, mi.rcWork.right - w - 6);
+    int y = pr.bottom + px(6);
+    if (y + h > mi.rcWork.bottom - 6)
+        y = std::max<int>(mi.rcWork.top + 6, pr.top - h - px(6));
+    dialogs.codeWindow = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, codeClass, L"", WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN,
                                          x, y, w, h, mainWindow, nullptr, GetModuleHandleW(nullptr), nullptr);
 }
 

@@ -157,7 +157,17 @@ constexpr char kEnBlob[] =
     "Access code\0"
     "Require this access code when connecting over Tailscale\0"
     "Click to copy access code\0"
-    "Generate a new access code and sign out all devices\0";
+    "Manage access code\0"
+    "Access code\0"
+    "6 letters or digits (e.g. 482910)\0"
+    "Enter 6 letters or digits (e.g. 482910).\0"
+    "Generate new code…\0"
+    "Change access code?\0"
+    "Changing the access code to {code} will sign out all remembered browsers and devices (Tailscale and Direct Network). They will need the new code to reconnect.\0"
+    "Generating a new access code will sign out all remembered browsers and devices (Tailscale and Direct Network). They will need the new code to reconnect.\0"
+    "Change code\0"
+    "Generate new code\0"
+    "Cancel\0";
 
 #include "I18nLocales.inc"
 

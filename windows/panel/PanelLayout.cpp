@@ -446,7 +446,7 @@ void render(bool forceLayout) {
         updateTooltipText(TsCodePill, T(tv::i18n::Key::TsCodeCopyTooltip));
         updateTooltipText(TsRotateBtn, T(tv::i18n::Key::TsRotateTooltip));
         updateTooltipText(DirPortPill, T(tv::i18n::Key::DirectPortTooltip));
-        updateTooltipText(DirResetBtn, T(tv::i18n::Key::DirectRotateTooltip));
+        updateTooltipText(DirResetBtn, T(tv::i18n::Key::TsRotateTooltip));
         needLayout = true;
     }
 

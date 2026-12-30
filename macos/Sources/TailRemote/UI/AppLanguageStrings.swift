@@ -42,7 +42,17 @@ extension AppLanguage {
         "tsAuth.label": "Access code",
         "tsAuth.tooltip": "Require this access code when connecting over Tailscale",
         "tsAuth.copyCode": "Click to copy access code",
-        "tsAuth.rotateHelp": "Generate a new access code and sign out all devices",
+        "tsAuth.rotateHelp": "Manage access code",
+        "tsAuth.popoverTitle": "Access code",
+        "tsAuth.popoverHint": "6 letters or digits (e.g. 482910)",
+        "tsAuth.invalidCode": "Enter 6 letters or digits (e.g. 482910).",
+        "tsAuth.generateBtn": "Generate new code…",
+        "tsAuth.confirmTitle": "Change access code?",
+        "tsAuth.confirmCustomBody": "Changing the access code to {code} will sign out all remembered browsers and devices (Tailscale and Direct Network). They will need the new code to reconnect.",
+        "tsAuth.confirmRotateBody": "Generating a new access code will sign out all remembered browsers and devices (Tailscale and Direct Network). They will need the new code to reconnect.",
+        "tsAuth.confirmChangeBtn": "Change code",
+        "tsAuth.confirmGenerateBtn": "Generate new code",
+        "tsAuth.confirmCancelBtn": "Cancel",
     ]
 
     private static let rawKeys = """

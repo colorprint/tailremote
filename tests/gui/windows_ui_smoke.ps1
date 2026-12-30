@@ -507,7 +507,7 @@ public sealed class MockHostServer : IDisposable {
                     RequestCount++;
                     if (method == "GET" && path == "/api/status") {
                         string urlVal = Online ? "https://smoke-pc.example.test:7443" : "";
-                        string tok = "tok" + RotateCount;
+                        string tok = "A3K9M" + (RotateCount % 10);
                         string addrs = "[{\"label\":\"LAN (192.168.1.50)\",\"url\":\"http://192.168.1.50:" + DirectPort +
                             "\",\"shareUrl\":\"http://192.168.1.50:" + DirectPort + "/?token=" + tok + "\"}]";
                         json = "{\"name\":\"Smoke PC\",\"url\":\"" + urlVal + "\",\"networkError\":\"\"," +
@@ -515,8 +515,8 @@ public sealed class MockHostServer : IDisposable {
                             "\"launchAtLogin\":" + (LaunchAtLogin ? "true" : "false") + "," +
                             "\"remoteUnlock\":false," +
                             "\"virtualDisplayDriverInstalled\":true," +
-                            "\"direct\":{\"enabled\":" + (DirectEnabled ? "true" : "false") + ",\"port\":" + DirectPort +
-                            ",\"error\":\"\",\"addresses\":" + addrs + "}," +
+                            "\"direct\":{\"enabled\":" + (DirectEnabled ? "true" : "false") + ",\"tailscaleAuth\":true,\"port\":" + DirectPort +
+                            ",\"token\":\"" + tok + "\",\"error\":\"\",\"addresses\":" + addrs + "}," +
                             "\"update\":{\"current\":\"1.2.1\",\"state\":\"idle\",\"available\":\"\",\"progress\":0}}";
                     } else if (method == "GET" && path.StartsWith("/api/peers", StringComparison.Ordinal)) {
                         extraHeaders = "X-Discovery-Complete: 1\r\n";
@@ -740,8 +740,24 @@ try {
     if (-not $uia.Invoke($hwnd, 'TabTailscale')) { throw "UIA Invoke(TabTailscale) failed" }
     Wait-Until -Label 'Tailscale tab active' -TimeoutMs 4000 -Condition {
         $s = $uia.Snapshot($hwnd)
-        return $s.ContainsKey('Copy') -and (-not $s.ContainsKey('DirToggle'))
+        return $s.ContainsKey('Copy') -and $s.ContainsKey('TsRotateBtn') -and (-not $s.ContainsKey('DirToggle'))
     } | Out-Null
+
+    $rotateBefore = $server.RotateCount
+    if (-not $uia.Invoke($hwnd, 'TsRotateBtn')) { throw "UIA Invoke(TsRotateBtn) failed" }
+    $codePop = Wait-Until -Label 'TailRemote.CodePopover open from Tailscale' -TimeoutMs 2500 -Condition {
+        $p = [WinGuiHarness]::FindWindowForPid($proc.Id, 'TailRemote.CodePopover')
+        if ($p -ne [IntPtr]::Zero -and [WinGuiHarness]::IsWindowVisible($p)) { return $p }
+        return $null
+    }
+    [void][WinGuiHarness]::PingWindow($codePop, 2000)
+    [void][WinGuiHarness]::PostMessageW($codePop, [WinGuiHarness]::WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero)
+    Wait-Until -Label 'TailRemote.CodePopover close from Tailscale' -TimeoutMs 2500 -Condition {
+        return [WinGuiHarness]::FindWindowForPid($proc.Id, 'TailRemote.CodePopover') -eq [IntPtr]::Zero
+    } | Out-Null
+    if ($server.RotateCount -ne $rotateBefore) {
+        throw "TsRotateBtn rotated access code without confirmation (RotateCount=$($server.RotateCount))"
+    }
 
     [void][WinGuiHarness]::MoveWindow($hwnd, 80, 80, 520, 460, $true)
     [void][WinGuiHarness]::MoveWindow($hwnd, 80, 80, 520, 360, $true)
@@ -798,12 +814,30 @@ try {
             return [WinGuiHarness]::FindWindowForPid($TargetPid, 'TailRemote.PortPopover') -eq [IntPtr]::Zero
         } | Out-Null
     }
+    $openCloseCodePopover = {
+        param([int]$TargetPid, [IntPtr]$PanelHwnd)
+        [void]$uia.Invoke($PanelHwnd, 'DirResetBtn')
+        $pop = Wait-Until -Label 'TailRemote.CodePopover open' -TimeoutMs 2500 -Condition {
+            $p = [WinGuiHarness]::FindWindowForPid($TargetPid, 'TailRemote.CodePopover')
+            if ($p -ne [IntPtr]::Zero -and [WinGuiHarness]::IsWindowVisible($p)) { return $p }
+            return $null
+        }
+        [void][WinGuiHarness]::PingWindow($pop, 2000)
+        [void][WinGuiHarness]::PostMessageW($pop, [WinGuiHarness]::WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero)
+        Wait-Until -Label 'TailRemote.CodePopover close' -TimeoutMs 2500 -Condition {
+            return [WinGuiHarness]::FindWindowForPid($TargetPid, 'TailRemote.CodePopover') -eq [IntPtr]::Zero
+        } | Out-Null
+    }
 
     for ($w = 0; $w -lt 2; $w++) {
         & $openClosePopover $proc.Id $hwnd
+        & $openCloseCodePopover $proc.Id $hwnd
         [void][WinGuiHarness]::SendThemeChanged($hwnd, 2000)
         [void][WinGuiHarness]::SendDpiChanged($hwnd, 120, 2000)
         [void][WinGuiHarness]::SendDpiChanged($hwnd, 96, 2000)
+    }
+    if ($server.RotateCount -ne $rotateBefore) {
+        throw "DirResetBtn rotated access code without confirmation (RotateCount=$($server.RotateCount))"
     }
     [void][WinGuiHarness]::PingWindow($hwnd, 2000)
 
@@ -813,6 +847,7 @@ try {
     for ($c = 0; $c -lt $LeakCycles; $c++) {
         if ($proc.HasExited) { throw "Panel crashed during leak cycle $c" }
         & $openClosePopover $proc.Id $hwnd
+        & $openCloseCodePopover $proc.Id $hwnd
         if (($c % 2) -eq 0) {
             [void][WinGuiHarness]::SendThemeChanged($hwnd, 2000)
         } else {
@@ -913,7 +948,14 @@ try {
                 }
             }
             7 {
-                [void]$uia.Invoke($hwnd, 'DirResetBtn')
+                $s = $uia.Snapshot($hwnd)
+                if ($s.ContainsKey('DirResetBtn') -and $s['DirResetBtn'].Enabled) {
+                    [void]$uia.Invoke($hwnd, 'DirResetBtn')
+                    $pop = [WinGuiHarness]::FindWindowForPid($proc.Id, 'TailRemote.CodePopover')
+                    if ($pop -ne [IntPtr]::Zero) {
+                        [void][WinGuiHarness]::PostMessageW($pop, [WinGuiHarness]::WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero)
+                    }
+                }
             }
             8 {
                 $s = $uia.Snapshot($hwnd)
@@ -958,9 +1000,11 @@ try {
             $reopenCount++
         }
         if (($i % 25) -eq 0) {
-            $pop = [WinGuiHarness]::FindWindowForPid($activeSession.Proc.Id, 'TailRemote.PortPopover')
-            if ($pop -ne [IntPtr]::Zero) {
-                [void][WinGuiHarness]::PostMessageW($pop, [WinGuiHarness]::WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero)
+            foreach ($popCls in @('TailRemote.PortPopover', 'TailRemote.CodePopover')) {
+                $pop = [WinGuiHarness]::FindWindowForPid($activeSession.Proc.Id, $popCls)
+                if ($pop -ne [IntPtr]::Zero) {
+                    [void][WinGuiHarness]::PostMessageW($pop, [WinGuiHarness]::WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero)
+                }
             }
             if (-not [WinGuiHarness]::PingWindow($activeSession.Hwnd, 3000)) {
                 throw "Panel hung at fuzz action $i (Seed=$Seed)"
@@ -968,9 +1012,11 @@ try {
         }
     }
 
-    $pop = [WinGuiHarness]::FindWindowForPid($activeSession.Proc.Id, 'TailRemote.PortPopover')
-    if ($pop -ne [IntPtr]::Zero) {
-        [void][WinGuiHarness]::PostMessageW($pop, [WinGuiHarness]::WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero)
+    foreach ($popCls in @('TailRemote.PortPopover', 'TailRemote.CodePopover')) {
+        $pop = [WinGuiHarness]::FindWindowForPid($activeSession.Proc.Id, $popCls)
+        if ($pop -ne [IntPtr]::Zero) {
+            [void][WinGuiHarness]::PostMessageW($pop, [WinGuiHarness]::WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero)
+        }
     }
     if (-not [WinGuiHarness]::PingWindow($activeSession.Hwnd, 3000)) {
         throw "Panel unresponsive after $FuzzActions fuzz actions"

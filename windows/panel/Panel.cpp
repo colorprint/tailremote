@@ -279,6 +279,14 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM a, LPARAM b) {
         return onLeftButtonDown(w, b);
     case WM_LBUTTONUP:
         return onLeftButtonUp(w, b);
+    case WM_RBUTTONUP: {
+        POINT pt{GET_X_LPARAM(b), GET_Y_LPARAM(b)};
+        if (hitControl(pt) == TsCodePill && controls[TsCodePill].enabled) {
+            openCodePopover(TsCodePill);
+            return 0;
+        }
+        break;
+    }
     case WM_CAPTURECHANGED:
         pressedControl = 0;
         pressedPeerRelay = -1;
@@ -418,10 +426,12 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM a, LPARAM b) {
         return handlePanelTimer(w, a);
     case WM_DESTROY:
         RemovePropW(w, L"TailRemote.ApiPort");
-        for (UINT_PTR tid : {1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 11u, 12u, 13u, 14u})
+        for (UINT_PTR tid : {1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 11u, 12u, 13u, 14u, 15u})
             KillTimer(w, tid);
         if (portWindow && IsWindow(portWindow))
             DestroyWindow(portWindow);
+        if (codeWindow && IsWindow(codeWindow))
+            DestroyWindow(codeWindow);
         if (vddWindow && IsWindow(vddWindow))
             DestroyWindow(vddWindow);
         if (tooltipHwnd && IsWindow(tooltipHwnd))
@@ -484,6 +494,9 @@ int runPanel(HINSTANCE instance, std::wstring_view argStr, int show) {
     wc.lpfnWndProc = portProc;
     wc.lpszClassName = portClass;
     RegisterClassW(&wc);
+    wc.lpfnWndProc = codeProc;
+    wc.lpszClassName = codeClass;
+    RegisterClassW(&wc);
     wc.lpfnWndProc = vddProc;
     wc.lpszClassName = vddClass;
     RegisterClassW(&wc);
@@ -536,6 +549,19 @@ int runPanel(HINSTANCE instance, std::wstring_view argStr, int show) {
                 continue;
             }
         }
+        if (codeWindow && (msg.hwnd == codeWindow || IsChild(codeWindow, msg.hwnd))) {
+            if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) {
+                DestroyWindow(codeWindow);
+                continue;
+            }
+            if (msg.message == WM_KEYDOWN && msg.wParam == VK_RETURN) {
+                if (GetFocus() == dialogs.codeGenerateBtn)
+                    requestGenerateCodeFromPopover();
+                else
+                    applyCodeFromPopover();
+                continue;
+            }
+        }
         if (vddWindow && (msg.hwnd == vddWindow || IsChild(vddWindow, msg.hwnd)) &&
             msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE && !vddBusy) {
             DestroyWindow(vddWindow);
@@ -547,6 +573,7 @@ int runPanel(HINSTANCE instance, std::wstring_view argStr, int show) {
             continue;
         }
         if (!(portWindow && IsDialogMessageW(portWindow, &msg)) &&
+            !(codeWindow && IsDialogMessageW(codeWindow, &msg)) &&
             !(vddWindow && IsDialogMessageW(vddWindow, &msg))) {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);

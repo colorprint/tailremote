@@ -344,6 +344,17 @@ LRESULT handlePanelAppMessage(HWND w, UINT msg, WPARAM a, LPARAM b) {
         }
         return 0;
     }
+    case confirmCodeChangeMsg: {
+        std::optional<std::string> customToken;
+        if (a != 0 && b != 0) {
+            std::unique_ptr<std::string> tok(reinterpret_cast<std::string *>(b));
+            customToken = std::move(*tok);
+        }
+        if (!window || !IsWindow(w))
+            return 0;
+        confirmAccessCodeChange(std::move(customToken));
+        return 0;
+    }
     case directDone: {
         std::unique_ptr<std::wstring> err((std::wstring *)b);
         portApplying = false;

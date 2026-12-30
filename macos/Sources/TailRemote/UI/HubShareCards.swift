@@ -310,6 +310,116 @@ final class PortEditorViewController: NSViewController {
     }
 }
 
+// MARK: - Access Code Editor Popover
+
+final class AccessCodeEditorViewController: NSViewController {
+    private let initialCode: String
+    private let onRequestSetCode: (String) -> Void
+    private let onRequestRotateCode: () -> Void
+    private let onDismiss: () -> Void
+
+    private let titleLabel = HubTheme.makeLabel("", size: 12.5, weight: .semibold)
+    private let textField = NSTextField()
+    private let applyButton = ModernButton(variant: .primary, compact: true)
+    private let footnoteLabel = HubTheme.makeLabel("", size: 11, color: .secondaryLabelColor, singleLine: false)
+    private let generateButton = ModernButton(variant: .secondary, compact: true)
+
+    init(
+        initialCode: String,
+        onRequestSetCode: @escaping (String) -> Void,
+        onRequestRotateCode: @escaping () -> Void,
+        onDismiss: @escaping () -> Void
+    ) {
+        self.initialCode = initialCode
+        self.onRequestSetCode = onRequestSetCode
+        self.onRequestRotateCode = onRequestRotateCode
+        self.onDismiss = onDismiss
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required convenience init?(coder: NSCoder) { fatalError() }
+
+    override func loadView() {
+        let lang = AppLanguage.shared
+        let container = NSView()
+        container.translatesAutoresizingMaskIntoConstraints = false
+
+        titleLabel.stringValue = lang.t("tsAuth.popoverTitle")
+
+        textField.translatesAutoresizingMaskIntoConstraints = false
+        textField.bezelStyle = .roundedBezel
+        textField.font = NSFont.monospacedSystemFont(ofSize: 12.5, weight: .regular)
+        textField.placeholderString = "482910"
+        textField.stringValue = initialCode
+        textField.target = self
+        textField.action = #selector(submitDraftAction(_:))
+        (textField.cell as? NSTextFieldCell)?.sendsActionOnEndEditing = false
+        textField.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        textField.widthAnchor.constraint(greaterThanOrEqualToConstant: 110).isActive = true
+
+        applyButton.setContentHuggingPriority(.required, for: .horizontal)
+        applyButton.configure(title: lang.t("direct.portApply"))
+        applyButton.onClick = { [weak self] in self?.submitDraft() }
+
+        let inputRow = HubTheme.makeStack([textField, applyButton], orientation: .horizontal, alignment: .centerY, spacing: 8)
+        footnoteLabel.stringValue = lang.t("tsAuth.popoverHint")
+        footnoteLabel.preferredMaxLayoutWidth = 212
+
+        generateButton.configure(title: lang.t("tsAuth.generateBtn"))
+        generateButton.onClick = { [weak self] in
+            guard let self else { return }
+            let rotate = self.onRequestRotateCode
+            self.onDismiss()
+            DispatchQueue.main.async { rotate() }
+        }
+
+        let stack = HubTheme.makeStack(
+            [titleLabel, inputRow, footnoteLabel, HubTheme.makeDivider(alpha: 0.45), generateButton],
+            orientation: .vertical,
+            alignment: .width,
+            spacing: 10
+        )
+        container.addSubview(stack)
+        container.pinSize(width: 240)
+        stack.pinEdges(to: container, inset: 14)
+
+        self.view = container
+    }
+
+    override func viewDidAppear() {
+        super.viewDidAppear()
+        textField.selectText(nil)
+    }
+
+    private func setError(_ message: String?) {
+        if let message {
+            footnoteLabel.stringValue = message
+            footnoteLabel.textColor = .systemOrange
+        } else {
+            footnoteLabel.stringValue = AppLanguage.shared.t("tsAuth.popoverHint")
+            footnoteLabel.textColor = .secondaryLabelColor
+        }
+    }
+
+    @objc private func submitDraftAction(_ sender: Any?) {
+        submitDraft()
+    }
+
+    private func submitDraft() {
+        guard let normalized = DirectNetworkConfig.normalizedCustomToken(textField.stringValue) else {
+            setError(AppLanguage.shared.t("tsAuth.invalidCode"))
+            return
+        }
+        if normalized == initialCode {
+            onDismiss()
+            return
+        }
+        let setCode = onRequestSetCode
+        onDismiss()
+        DispatchQueue.main.async { setCode(normalized) }
+    }
+}
+
 // MARK: - Tailscale Share Card
 
 @MainActor
@@ -325,6 +435,7 @@ final class TailscaleShareCard: NSObject {
     }
     var onToggleTailscaleAuth: ((Bool) -> Void)?
     var onCopyAccessCode: (() -> Void)?
+    var onSetAccessCode: ((String) -> Void)?
     var onRotateAccessCode: (() -> Void)?
 
     private let deviceNameLabel = HubTheme.makeLabel("", size: 15, weight: .semibold)
@@ -335,9 +446,11 @@ final class TailscaleShareCard: NSObject {
     private let accessCheckbox = NSButton(checkboxWithTitle: "", target: nil, action: nil)
     private let codePill = HubActionControl()
     private let codeLabel = HubTheme.makeLabel("", size: 12, weight: .medium, monospaced: true)
-    private let rotateCodeButton = ModernButton(variant: .icon, compact: true, leadingSymbol: "arrow.clockwise")
+    private let rotateCodeButton = ModernButton(variant: .icon, compact: true, leadingSymbol: "ellipsis")
     private var qrBadge = QRCodeBadge()
     private var codeCopiedState = false
+    private var currentToken = ""
+    private var codePopover: NSPopover?
 
     override init() {
         super.init()
@@ -394,7 +507,7 @@ final class TailscaleShareCard: NSObject {
         codePill.onClick = { [weak self] in self?.onCopyAccessCode?() }
 
         rotateCodeButton.setContentHuggingPriority(.required, for: .horizontal)
-        rotateCodeButton.onClick = { [weak self] in self?.onRotateAccessCode?() }
+        rotateCodeButton.onClick = { [weak self] in self?.toggleCodePopover() }
 
         let accessRow = HubTheme.makeStack(
             [accessCheckbox, HubTheme.makeSpacer(minWidth: 8, priority: .init(1)), codePill, rotateCodeButton],
@@ -476,9 +589,13 @@ final class TailscaleShareCard: NSObject {
         accessCheckbox.state = state.tailscaleAuth ? .on : .off
         accessCheckbox.toolTip = lang.t("tsAuth.tooltip")
 
+        currentToken = state.directToken
         let showCode = state.tailscaleAuth && !state.directToken.isEmpty
         codePill.isHidden = !showCode
         rotateCodeButton.isHidden = !showCode
+        if !showCode {
+            closeCodePopover()
+        }
         if showCode {
             let formatted = state.directToken.count == 6
                 ? "\(state.directToken.prefix(3)) \(state.directToken.suffix(3))"
@@ -494,6 +611,27 @@ final class TailscaleShareCard: NSObject {
             rotateCodeButton.customAccessibilityLabel = rotateHelp
         }
     }
+
+    func toggleCodePopover() {
+        if let popover = codePopover, popover.isShown {
+            popover.close()
+            return
+        }
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.contentViewController = AccessCodeEditorViewController(
+            initialCode: currentToken,
+            onRequestSetCode: { [weak self] code in self?.onSetAccessCode?(code) },
+            onRequestRotateCode: { [weak self] in self?.onRotateAccessCode?() },
+            onDismiss: { [weak popover] in popover?.close() }
+        )
+        popover.show(relativeTo: rotateCodeButton.bounds, of: rotateCodeButton, preferredEdge: .maxY)
+        codePopover = popover
+    }
+
+    func closeCodePopover() {
+        codePopover?.close()
+    }
 }
 
 // MARK: - Direct Share Card
@@ -504,6 +642,7 @@ final class DirectShareCard: NSObject {
     var onToggleEnabled: ((Bool) -> Void)?
     var onSelectAddress: ((String) -> Void)?
     var onCopyLink: (() -> Void)?
+    var onSetAccessCode: ((String) -> Void)?
     var onRotateToken: (() -> Void)?
     var onSetPort: ((UInt16, @escaping @MainActor (String?) -> Void) -> Void)?
     var onCopyErrorForAI: (() -> Void)? {
@@ -531,7 +670,7 @@ final class DirectShareCard: NSObject {
     private let interfaceLabel = HubTheme.makeLabel("", size: 12.5, weight: .medium, monospaced: true)
     private let interfaceChevron = HubTheme.makeSymbolView("chevron.up.down", size: 10, weight: .semibold, tint: .secondaryLabelColor)
     private let copyButton = ModernButton(variant: .primary, compact: false)
-    private let rotateButton = ModernButton(variant: .icon, compact: false, leadingSymbol: "arrow.clockwise")
+    private let rotateButton = ModernButton(variant: .icon, compact: false, leadingSymbol: "ellipsis")
     private let aiCopyButton = ModernButton(variant: .secondary, compact: true, title: AppLanguage.shared.t("ai.copy"))
     private let aiRow = HubTheme.makeStack(orientation: .horizontal, alignment: .centerY, spacing: 8)
     private var qrBadge = QRCodeBadge()
@@ -539,7 +678,9 @@ final class DirectShareCard: NSObject {
     private var currentInterfaces: [DirectNetworkInterface] = []
     private var selectedInterfaceAddress: String?
     private var currentPort: UInt16 = DirectNetworkConfig.defaultPort
+    private var currentToken = ""
     private var portPopover: NSPopover?
+    private var codePopover: NSPopover?
 
     override init() {
         super.init()
@@ -610,9 +751,9 @@ final class DirectShareCard: NSObject {
 
         copyButton.onClick = { [weak self] in self?.onCopyLink?() }
         copyButton.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        rotateButton.customAccessibilityLabel = AppLanguage.shared.t("direct.rotateHelp")
+        rotateButton.customAccessibilityLabel = AppLanguage.shared.t("tsAuth.rotateHelp")
         rotateButton.setContentHuggingPriority(.required, for: .horizontal)
-        rotateButton.onClick = { [weak self] in self?.onRotateToken?() }
+        rotateButton.onClick = { [weak self] in self?.toggleCodePopover() }
 
         let buttonRow = HubTheme.makeStack([copyButton, rotateButton], orientation: .horizontal, alignment: .centerY, spacing: 8)
         let leftControls = HubTheme.makeStack([noInterfaceLabel, interfacePicker, buttonRow], orientation: .vertical, alignment: .width, spacing: 12)
@@ -634,6 +775,7 @@ final class DirectShareCard: NSObject {
     func update(state: HubState, lang: AppLanguage) {
         titleLabel.stringValue = lang.t("direct.title")
         currentPort = state.directPort
+        currentToken = state.directToken
         portLabel.stringValue = ":\(state.directPort)"
         portPill.customAccessibilityLabel = "\(lang.t("direct.portTitle")) :\(state.directPort)"
         portPill.toolTip = lang.t("direct.portTooltip")
@@ -659,6 +801,7 @@ final class DirectShareCard: NSObject {
         expandedStack.isHidden = !state.directEnabled
 
         if !state.directEnabled {
+            codePopover?.close()
             return
         }
 
@@ -682,7 +825,7 @@ final class DirectShareCard: NSObject {
         let shareURL = state.directShareURL
         configureShareCopyButton(copyButton, copied: state.directCopied, lang: lang)
         copyButton.isEnabled = (shareURL != nil)
-        let rotateHelp = lang.t("direct.rotateHelp")
+        let rotateHelp = lang.t("tsAuth.rotateHelp")
         rotateButton.toolTip = rotateHelp
         rotateButton.customAccessibilityLabel = rotateHelp
         qrBadge.update(url: state.directQRURL)
@@ -711,6 +854,7 @@ final class DirectShareCard: NSObject {
     }
 
     func togglePortPopover() {
+        codePopover?.close()
         if let popover = portPopover, popover.isShown {
             popover.close()
             return
@@ -729,7 +873,26 @@ final class DirectShareCard: NSObject {
         portPopover = popover
     }
 
+    func toggleCodePopover() {
+        portPopover?.close()
+        if let popover = codePopover, popover.isShown {
+            popover.close()
+            return
+        }
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.contentViewController = AccessCodeEditorViewController(
+            initialCode: currentToken,
+            onRequestSetCode: { [weak self] code in self?.onSetAccessCode?(code) },
+            onRequestRotateCode: { [weak self] in self?.onRotateToken?() },
+            onDismiss: { [weak popover] in popover?.close() }
+        )
+        popover.show(relativeTo: rotateButton.bounds, of: rotateButton, preferredEdge: .maxY)
+        codePopover = popover
+    }
+
     func closePortPopover() {
         portPopover?.close()
+        codePopover?.close()
     }
 }

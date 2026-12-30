@@ -144,6 +144,16 @@ enum class Key {
     TsAuthTooltip,
     TsCodeCopyTooltip,
     TsRotateTooltip,
+    TsCodePopoverTitle,
+    TsCodePopoverHint,
+    TsCodeInvalid,
+    TsCodeGenerateBtn,
+    TsCodeConfirmTitle,
+    TsCodeConfirmCustomBodyFmt,
+    TsCodeConfirmRotateBody,
+    TsCodeConfirmChangeBtn,
+    TsCodeConfirmGenerateBtn,
+    TsCodeConfirmCancelBtn,
 
     Count
 };

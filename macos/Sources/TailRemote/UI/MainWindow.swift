@@ -239,12 +239,14 @@ final class HubViewController: NSViewController {
         tailscaleCard.onCopyErrorForAI = { [weak self] in self?.model.copyTroubleshootingForAI(.tailscale) }
         tailscaleCard.onToggleTailscaleAuth = { [weak self] in self?.model.setTailscaleAuth($0) }
         tailscaleCard.onCopyAccessCode = { [weak self] in self?.model.copyAccessCode() }
-        tailscaleCard.onRotateAccessCode = { [weak self] in self?.model.rotateAccessCode() }
+        tailscaleCard.onSetAccessCode = { [weak self] code in self?.confirmAccessCodeChange(customCode: code) }
+        tailscaleCard.onRotateAccessCode = { [weak self] in self?.confirmAccessCodeChange(customCode: nil) }
 
         directCard.onToggleEnabled = { [weak self] in self?.model.setDirectEnabled($0) }
         directCard.onSelectAddress = { [weak self] in self?.model.selectedDirectAddress = $0 }
         directCard.onCopyLink = { [weak self] in self?.model.copyDirectURL() }
-        directCard.onRotateToken = { [weak self] in self?.model.rotateDirectToken() }
+        directCard.onSetAccessCode = { [weak self] code in self?.confirmAccessCodeChange(customCode: code) }
+        directCard.onRotateToken = { [weak self] in self?.confirmAccessCodeChange(customCode: nil) }
         directCard.onCopyErrorForAI = { [weak self] in self?.model.copyTroubleshootingForAI(.direct) }
         directCard.onSetPort = { [weak self] port, done in
             guard let self else { done(nil); return }
@@ -301,6 +303,7 @@ final class HubViewController: NSViewController {
         permissionsBanner.view.isHidden = permissionsReady
         shareCard.isHidden = !permissionsReady
         if !permissionsReady {
+            tailscaleCard.closeCodePopover()
             directCard.closePortPopover()
             permissionsBanner.update(state: state, lang: lang)
         } else {
@@ -311,6 +314,7 @@ final class HubViewController: NSViewController {
                 directCard.closePortPopover()
                 tailscaleCard.update(state: state, lang: lang)
             } else {
+                tailscaleCard.closeCodePopover()
                 directCard.update(state: state, lang: lang)
             }
         }
@@ -586,5 +590,38 @@ final class HubViewController: NSViewController {
         let desired = sender.state == .on
         render(model.makeState(), force: true)
         model.setLaunchAtLogin(desired)
+    }
+
+    private func confirmAccessCodeChange(customCode: String?) {
+        let lang = AppLanguage.shared
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = lang.t("tsAuth.confirmTitle")
+        if let customCode {
+            let formatted = customCode.count == 6
+                ? "\(customCode.prefix(3)) \(customCode.suffix(3))"
+                : customCode
+            alert.informativeText = lang.t("tsAuth.confirmCustomBody", ["code": formatted])
+        } else {
+            alert.informativeText = lang.t("tsAuth.confirmRotateBody")
+        }
+        let cancelButton = alert.addButton(withTitle: lang.t("tsAuth.confirmCancelBtn"))
+        cancelButton.keyEquivalent = "\r"
+        let confirmTitle = customCode != nil
+            ? lang.t("tsAuth.confirmChangeBtn")
+            : lang.t("tsAuth.confirmGenerateBtn")
+        let confirmButton = alert.addButton(withTitle: confirmTitle)
+        confirmButton.keyEquivalent = ""
+        if #available(macOS 11.0, *) {
+            confirmButton.hasDestructiveAction = true
+        }
+        NonModalAlert.present(alert, tag: "access-code-confirm") { [weak self] response in
+            guard response == .alertSecondButtonReturn, let self else { return }
+            if let customCode {
+                self.model.setAccessCode(customCode)
+            } else {
+                self.model.rotateAccessCode()
+            }
+        }
     }
 }

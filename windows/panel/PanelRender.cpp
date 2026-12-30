@@ -450,6 +450,16 @@ void drawRotateIcon(float cx, float cy, COLORREF color) {
     theme.drawingTarget()->DrawLine(endPt, wing2, br.Get(), sw, st.Get());
 }
 
+void drawEllipsisIcon(float cx, float cy, COLORREF color) {
+    auto br = makeBrush(color);
+    float r = std::max(1.2f, pxf(1.45f));
+    float step = pxf(4.6f);
+    for (float dx : {-step, 0.0f, step}) {
+        theme.drawingTarget()->FillEllipse(
+            D2D1::Ellipse(D2D1::Point2F(cx + dx, cy), r, r), br.Get());
+    }
+}
+
 void drawUpdateArrowCircle(float cx, float cy, float r, COLORREF circleColor, COLORREF arrowColor) {
     auto cbr = makeBrush(circleColor);
     theme.drawingTarget()->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), r, r), cbr.Get());
