@@ -1,21 +1,21 @@
 {
-  "version": "2.5.1.2",
+  "version": "2.5.1.3",
   "pubDate": "2026-12-30",
-  "notes": "TailRemote fork v2.5.1.2: Tailscale access code gate (6-char code), access code popover with custom PIN and warning confirmation before changing/rotating code, Remember this device, instant revocation, GUI + CLI controls (tailremote auth ...).",
+  "notes": "TailRemote fork v2.5.1.3: fix portable auto-update relaunching UI as LocalSystem (preserves user browser profile & remembered PINs), harden settings.json against concurrent read/write races, access code popover with custom PIN and warning confirmation.",
   "platforms": {
     "windows-x64-setup": {
-      "version": "2.5.1.2",
+      "version": "2.5.1.3",
       "urls": [
-        "https://github.com/colorprint/tailremote/releases/download/v2.5.1.2/TailRemote-2.5.1.2-windows-x64-setup.exe"
+        "https://github.com/colorprint/tailremote/releases/download/v2.5.1.3/TailRemote-2.5.1.3-windows-x64-setup.exe"
       ],
-      "sha256": "1f3067fe6e585d30d26642a00fe3a6adb0c39266a635d7c59e8f51c797d9154d"
+      "sha256": "744a6f03fdb09127f44963552be94847c92092b6a5a3133a8f978676894ac3bc"
     },
     "windows-x64": {
-      "version": "2.5.1.2",
+      "version": "2.5.1.3",
       "urls": [
-        "https://github.com/colorprint/tailremote/releases/download/v2.5.1.2/TailRemote-2.5.1.2-windows-x64.zip"
+        "https://github.com/colorprint/tailremote/releases/download/v2.5.1.3/TailRemote-2.5.1.3-windows-x64.zip"
       ],
-      "sha256": "1f9d8a8c34905afc60dd012aa3c9d61a1d3442e318815d667020486c47dc70fd"
+      "sha256": "5ae9b3a3c851259f633bd4ef3a1a1367f8392975d720a122f08b9be667ba9d3e"
     }
   }
 }
